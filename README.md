@@ -489,7 +489,7 @@ swift build
 
 ```sh
 swift test                         # unit tests (SeirenKit and the app)
-bash scripts/test-driver.sh        # SeirenFX driver tests (make test runs both)
+bash scripts/test-driver.sh        # SeirenFX driver tests
 swift run seiren-mac               # debug build of the menu-bar app
 swift run seiren-probe             # read-only dump of the Seiren's audio controls
 swift run seiren-probe route       # run the real engine for 5 s, report what the RT proc saw
