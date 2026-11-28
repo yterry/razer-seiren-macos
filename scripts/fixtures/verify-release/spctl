@@ -1,0 +1,18 @@
+#!/usr/bin/env bash
+set -eu
+
+echo spctl >> "$NOTARIZATION_LOG"
+app=${!#}
+[[ -d "$app" && "${app##*/}" == Seiren.app \
+  && " $* " == *' --assess '* && " $* " == *' --type execute '* ]] \
+  || { echo "unexpected spctl arguments: $*" >&2; exit 2; }
+if [[ "$SCENARIO" == assessment ]]; then
+  echo "$app: rejected" >&2
+  exit 3
+fi
+echo "$app: accepted" >&2
+if [[ "$SCENARIO" == source ]]; then
+  echo 'source=Developer ID' >&2
+else
+  echo 'source=Notarized Developer ID' >&2
+fi
