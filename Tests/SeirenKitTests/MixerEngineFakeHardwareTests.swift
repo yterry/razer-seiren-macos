@@ -170,14 +170,20 @@ final class MixerEngineFakeHardwareTests: XCTestCase {
 
     // MARK: Retrying a failed start
 
-    func testFailedStartRetriesAfterFiveSecondsAndRecovers() {
+    func testReturningRecorderKeepsTheOriginalRetryDeadline() {
         let (hardware, mixer) = makeIdleMixer()
         let mark = EventLog.shared.recent.last
         hardware.startResults = [kAudioHardwareNotRunningError]
 
         startRecording(obs, on: hardware)
         XCTAssertEqual(mixer.state, .failed(kAudioHardwareNotRunningError))
-        clock.advance(by: 4.5)
+        stopRecording(obs, on: hardware)
+        clock.advance(by: 3)
+        XCTAssertEqual(mixer.state, .idle)
+        XCTAssertEqual(startAttempts(hardware), 1)
+
+        startRecording(obs, on: hardware)
+        clock.advance(by: 1.5)
         XCTAssertEqual(startAttempts(hardware), 1, "no retry before 5 s")
         XCTAssertEqual(mixer.state, .failed(kAudioHardwareNotRunningError))
 
@@ -231,16 +237,37 @@ final class MixerEngineFakeHardwareTests: XCTestCase {
         assertShutdownLeavesNothing(mixer, hardware)
     }
 
-    func testRetryNowStartsAtOnce() {
+    func testReturningRecorderCanRetryTheOriginalFailureAtOnce() {
         let (hardware, mixer) = makeIdleMixer()
         hardware.startResults = [kAudioHardwareNotRunningError]
         startRecording(obs, on: hardware)
         XCTAssertEqual(mixer.state, .failed(kAudioHardwareNotRunningError))
+        stopRecording(obs, on: hardware)
+        XCTAssertEqual(mixer.state, .idle)
+
+        startRecording(obs, on: hardware)
+        XCTAssertEqual(mixer.state, .failed(kAudioHardwareNotRunningError))
+        XCTAssertEqual(startAttempts(hardware), 1)
 
         mixer.retryNow()
 
         XCTAssertEqual(startAttempts(hardware), 2)
         XCTAssertEqual(mixer.state, .running)
+        assertShutdownLeavesNothing(mixer, hardware)
+    }
+
+    func testDifferentRecorderStartsDuringBackoff() {
+        let (hardware, mixer) = makeIdleMixer()
+        hardware.startResults = [kAudioHardwareNotRunningError]
+        startRecording(obs, on: hardware)
+        XCTAssertEqual(mixer.state, .failed(kAudioHardwareNotRunningError))
+        stopRecording(obs, on: hardware)
+        XCTAssertEqual(mixer.state, .idle)
+
+        startRecording(spotify, on: hardware)
+
+        XCTAssertEqual(mixer.state, .running)
+        XCTAssertEqual(startAttempts(hardware), 2)
         assertShutdownLeavesNothing(mixer, hardware)
     }
 
