@@ -785,14 +785,20 @@ final class MonitorEngineScenarioTests: XCTestCase {
         assertShutdownLeavesNothing(engine, hardware)
     }
 
-    func testShutdownClearsTheSeirenFXRouteFailureAndItsRetry() {
+    func testShutdownClearsTheSeirenFXRouteFailureAndItsRetry() throws {
         let hardware = FakeAudioHardware(devices: [seiren, fx, fxFeeder], clock: clock)
         hardware.startResults = [kAudioHardwareUnspecifiedError]
         let engine = makeEngine(on: hardware, microphoneAccess: { .granted })
         engine.setMode(.always)
         XCTAssertEqual(engine.fxRouteFailure, kAudioHardwareUnspecifiedError)
 
+        let pendingCheck = try XCTUnwrap(clock.pendingRepeatingAction(every: 2))
         assertShutdownLeavesNothing(engine, hardware)
+        let mark = hardware.calls.count
+        pendingCheck()
+        XCTAssertEqual(clock.pendingTimerCount, 0)
+        XCTAssertEqual(lifecycleCalls(hardware, since: mark), [])
+        XCTAssertEqual(engine.routeStalls, 0)
         XCTAssertNil(engine.fxRouteFailure)
         XCTAssertFalse(engine.isRetryScheduled)
     }
@@ -871,20 +877,33 @@ final class MonitorEngineScenarioTests: XCTestCase {
 
     // MARK: A route whose callbacks stop
 
+    private func reconnectWithPendingStallCheck(_ hardware: FakeAudioHardware,
+                                                engine: MonitorEngine) throws -> @MainActor () -> Void {
+        let pendingCheck = try XCTUnwrap(clock.pendingRepeatingAction(every: 2))
+        unplug(seiren, from: hardware)
+        XCTAssertEqual(engine.state, .noDevice)
+        plug(seiren, into: hardware)
+        XCTAssertEqual(engine.state, .running)
+        return pendingCheck
+    }
+
     func testStalledRouteIsTornDownAfterSixSecondsAndStartedAgainFiveSecondsLater() throws {
         let marker = logMarker()
         let hardware = FakeAudioHardware(devices: [seiren, fx, fxFeeder], clock: clock)
         let engine = makeEngine(on: hardware)
         engine.setMode(.always)
         XCTAssertEqual(engine.state, .running)
+        let pendingCheck = try reconnectWithPendingStallCheck(hardware, engine: engine)
         let firstAggregate = try XCTUnwrap(hardware.aggregates.first)
         let firstRoute = IOProc(kind: .route, device: firstAggregate)
 
         // The device stays listed, but the HAL stops calling the IOProc.
         var mark = hardware.calls.count
         hardware.routeCallbacksFrozen = true
+        pendingCheck()
         clock.advance(by: 5.9)
         XCTAssertEqual(engine.state, .running)
+        XCTAssertEqual(engine.routeStalls, 0)
         XCTAssertEqual(lifecycleCalls(hardware, since: mark), [])
 
         clock.advance(by: 0.1)
@@ -924,17 +943,19 @@ final class MonitorEngineScenarioTests: XCTestCase {
         assertShutdownLeavesNothing(engine, hardware)
     }
 
-    func testCallbacksThatPauseForFourSecondsAndResumeLeaveTheRouteAlone() {
+    func testCallbacksThatPauseForFourSecondsAndResumeLeaveTheRouteAlone() throws {
         let marker = logMarker()
         let hardware = FakeAudioHardware(devices: [seiren], clock: clock)
         let engine = makeEngine(on: hardware)
         engine.setMode(.always)
         XCTAssertEqual(engine.state, .running)
+        let pendingCheck = try reconnectWithPendingStallCheck(hardware, engine: engine)
 
         // Two pauses of two unchanged checks each, with one moving check
         // between them: the count of unchanged checks starts over.
         let mark = hardware.calls.count
         hardware.routeCallbacksFrozen = true
+        pendingCheck()
         clock.advance(by: 4)
         hardware.routeCallbacksFrozen = false
         clock.advance(by: 2)
@@ -1042,6 +1063,7 @@ final class MonitorEngineScenarioTests: XCTestCase {
         hardware.routeCallbacksFrozen = true
         clock.advance(by: 3)
         XCTAssertEqual(engine.state, .running)
+        let pendingCheck = try XCTUnwrap(clock.pendingRepeatingAction(every: 2))
         engine.setMode(.off)
         XCTAssertEqual(engine.state, .stopped)
         // Deliver the device-list event that destroying the aggregate queued.
@@ -1050,6 +1072,8 @@ final class MonitorEngineScenarioTests: XCTestCase {
 
         // Run well past the 6 s stall and the 5 s retry.
         let mark = hardware.calls.count
+        pendingCheck()
+        XCTAssertEqual(clock.pendingTimerCount, 0)
         clock.advance(by: 30)
         XCTAssertEqual(engine.state, .stopped)
         XCTAssertFalse(engine.isRetryScheduled)
