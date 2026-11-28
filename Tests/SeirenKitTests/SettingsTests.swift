@@ -95,13 +95,15 @@ final class SettingsTests: XCTestCase {
 
     func testVersionFourMigrationReplacesBrandGreenInAnyLetterCase() throws {
         let defaults = try makeDefaults()
+        defaults.set(Int(ChromaEffect.static.rawValue), forKey: "lighting.effect")
 
         for color in ["44D62C", "44d62c", "44D62c", "44d62C"] {
             defaults.set(3, forKey: "schemaVersion")
             defaults.set(color, forKey: "lighting.color")
 
-            _ = Settings(defaults)
+            let migrated = Settings(defaults).lightingState
 
+            XCTAssertEqual(migrated, LightingState(effect: .static, color: RGB(0, 255, 0)), color)
             XCTAssertEqual(defaults.string(forKey: "lighting.color"), "00FF00", color)
             XCTAssertEqual(defaults.integer(forKey: "schemaVersion"), Settings.currentSchema)
         }
@@ -267,13 +269,52 @@ final class SettingsTests: XCTestCase {
         }
     }
 
-    func testLightingWithoutColorRoundTrips() throws {
+    func testOnlyStoredIntegerEffectsRestoreLighting() throws {
+        let defaults = try makeDefaults()
+        defaults.set(Settings.currentSchema, forKey: "schemaVersion")
+        defaults.set("AABBCC", forKey: "lighting.color")
+
+        let invalidEffects: [Any?] = [nil, -1, 255, 256, "invalid", "0", false, 1.0, 1.5]
+        for value in invalidEffects {
+            defaults.set(value, forKey: "lighting.effect")
+            XCTAssertNil(Settings(defaults).lightingState, String(describing: value))
+        }
+
+        defaults.set(0, forKey: "lighting.effect")
+        XCTAssertEqual(Settings(defaults).lightingState?.effect, .off)
+    }
+
+    func testRecognizedLightingEffectsRoundTrip() throws {
+        let defaults = try makeDefaults()
+        for effect in ChromaEffect.allCases {
+            let state = LightingState(effect: effect, brightnessPercent: 65)
+            Settings(defaults).lightingState = state
+            XCTAssertEqual(Settings(defaults).lightingState, state)
+        }
+    }
+
+    func testColorlessLightingReplacesSavedColorAndKeepsZeroBrightness() throws {
         let defaults = try makeDefaults()
         let settings = Settings(defaults)
-        let state = LightingState(effect: .spectrum, brightnessPercent: 65)
+        settings.lightingState = LightingState(effect: .static, color: RGB(12, 34, 56))
+
+        let state = LightingState(effect: .spectrum, brightnessPercent: 0)
         settings.lightingState = state
 
         XCTAssertEqual(Settings(defaults).lightingState, state)
+        XCTAssertNil(defaults.object(forKey: "lighting.color"))
+    }
+
+    func testLightingBrightnessIsClampedWhenRestoringAndSaving() throws {
+        let defaults = try makeDefaults()
+        defaults.set(Int(ChromaEffect.spectrum.rawValue), forKey: "lighting.effect")
+        for (level, expected) in [(-1, 0), (101, 100)] {
+            defaults.set(level, forKey: "lighting.brightness")
+            XCTAssertEqual(Settings(defaults).lightingState?.brightnessPercent, expected)
+
+            Settings(defaults).lightingState = LightingState(effect: .spectrum, brightnessPercent: level)
+            XCTAssertEqual(defaults.object(forKey: "lighting.brightness") as? Int, expected)
+        }
     }
 
     func testLightingWithColorRoundTripsAndCanBeCleared() throws {
