@@ -377,6 +377,41 @@ final class MonitorEngineScenarioTests: XCTestCase {
         assertShutdownLeavesNothing(engine, hardware)
     }
 
+    func testReplacementMicReusingDeviceIDGetsItsOwnStartBackoff() {
+        let hardware = FakeAudioHardware(devices: [seiren], clock: clock)
+        let failure = kAudioHardwareUnspecifiedError
+        hardware.startResults = Array(repeating: failure, count: 4)
+        let engine = makeEngine(on: hardware)
+        let monitor = IOProc(kind: .monitor, device: seiren.id)
+        let failedAttempt: [Call] = [.createIOProc(monitor), .startIOProc(monitor), .destroyIOProc(monitor)]
+
+        engine.setMode(.always)
+        clock.advance(by: 35) // Four failed starts at 0, 5, 15 and 35 seconds.
+        XCTAssertEqual(lifecycleCalls(hardware), Array(repeating: failedAttempt, count: 4).flatMap { $0 })
+
+        var mark = hardware.calls.count
+        clock.advance(by: 1)
+        hardware.fireDevicesChanged()
+        XCTAssertEqual(lifecycleCalls(hardware, since: mark), [])
+
+        hardware.startResults = [failure]
+        hardware.devices[0].uid = "replacement-uid"
+        hardware.fireDevicesChanged()
+        XCTAssertEqual(lifecycleCalls(hardware, since: mark), failedAttempt)
+        XCTAssertEqual(engine.state, .failed(failure))
+
+        mark = hardware.calls.count
+        clock.advance(by: 4.5)
+        hardware.fireDevicesChanged()
+        XCTAssertEqual(lifecycleCalls(hardware, since: mark), [])
+        clock.advance(by: 0.5)
+        XCTAssertEqual(lifecycleCalls(hardware, since: mark), [.createIOProc(monitor), .startIOProc(monitor)])
+        XCTAssertEqual(engine.state, .running)
+        XCTAssertNil(engine.startFailure)
+        XCTAssertFalse(engine.isRetryScheduled)
+        assertShutdownLeavesNothing(engine, hardware)
+    }
+
     func testAutoModeRecorderGapShorterThanTheGracePeriodKeepsTheRoute() throws {
         let hardware = FakeAudioHardware(devices: [seiren, fx, fxFeeder], clock: clock)
         let engine = makeEngine(on: hardware)
@@ -641,6 +676,35 @@ final class MonitorEngineScenarioTests: XCTestCase {
         XCTAssertEqual(hardware.runningIOProcs, [IOProc(kind: .route, device: aggregate)])
 
         assertShutdownLeavesNothing(engine, hardware)
+    }
+
+    func testReplacementMicReusingDeviceIDStartsFXDuringDirectFallback() throws {
+        let hardware = FakeAudioHardware(devices: [seiren, fx, fxFeeder], clock: clock)
+        let failure = kAudioHardwareUnspecifiedError
+        hardware.startResults = [failure, noErr, failure]
+        let engine = makeEngine(on: hardware)
+        defer { assertShutdownLeavesNothing(engine, hardware) }
+        engine.setMode(.always)
+        clock.advance(by: 5) // The first FX retry also fails. Direct monitoring continues.
+        let monitor = IOProc(kind: .monitor, device: seiren.id)
+        XCTAssertEqual(hardware.runningIOProcs, [monitor])
+        XCTAssertEqual(engine.fxRouteFailure, failure)
+
+        let mark = hardware.calls.count
+        hardware.fireDevicesChanged()
+        XCTAssertEqual(lifecycleCalls(hardware, since: mark), [])
+        hardware.devices[0].uid = "replacement-uid"
+        hardware.fireDevicesChanged()
+        let aggregate = try XCTUnwrap(hardware.aggregates.first)
+        let route = IOProc(kind: .route, device: aggregate)
+        XCTAssertEqual(lifecycleCalls(hardware, since: mark), [
+            .stopIOProc(monitor), .destroyIOProc(monitor),
+            .createAggregate(aggregate, subDeviceUIDs: ["replacement-uid", fxFeeder.uid]),
+            .createIOProc(route), .startIOProc(route),
+        ])
+        XCTAssertEqual(hardware.runningIOProcs, [route])
+        XCTAssertNil(engine.fxRouteFailure)
+        XCTAssertFalse(engine.isRetryScheduled)
     }
 
     func testAggregateUIDAlreadyTakenFallsBackToDirectMonitoringAndRetries() throws {
@@ -937,6 +1001,32 @@ final class MonitorEngineScenarioTests: XCTestCase {
         XCTAssertEqual(lifecycleCalls(hardware, since: mark), [.createIOProc(monitor), .startIOProc(monitor)])
         XCTAssertEqual(engine.routeStalls, 7)
 
+        assertShutdownLeavesNothing(engine, hardware)
+    }
+
+    func testReplacementMicReusingDeviceIDGetsItsOwnStallBackoff() {
+        let hardware = FakeAudioHardware(devices: [seiren], clock: clock)
+        hardware.routeCallbacksFrozen = true
+        let engine = makeEngine(on: hardware)
+        let monitor = IOProc(kind: .monitor, device: seiren.id)
+        engine.setMode(.always)
+        clock.advance(by: 6)
+        XCTAssertEqual(engine.state, .failed(kAudioHardwareNotRunningError))
+
+        var mark = hardware.calls.count
+        hardware.devices[0].uid = "replacement-uid"
+        hardware.fireDevicesChanged()
+        XCTAssertEqual(lifecycleCalls(hardware, since: mark), [.createIOProc(monitor), .startIOProc(monitor)])
+
+        clock.advance(by: 6)
+        XCTAssertEqual(engine.state, .failed(kAudioHardwareNotRunningError))
+        mark = hardware.calls.count
+        clock.advance(by: 4.5)
+        hardware.fireDevicesChanged()
+        XCTAssertEqual(lifecycleCalls(hardware, since: mark), [])
+        clock.advance(by: 0.5)
+        XCTAssertEqual(lifecycleCalls(hardware, since: mark), [.createIOProc(monitor), .startIOProc(monitor)])
+        XCTAssertEqual(engine.state, .running)
         assertShutdownLeavesNothing(engine, hardware)
     }
 

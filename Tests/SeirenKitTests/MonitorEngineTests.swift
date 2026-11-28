@@ -9,6 +9,7 @@ import SeirenDSP
 @MainActor
 final class MonitorEngineTests: XCTestCase {
     private let clock = FakeClock()
+    private let route = MonitorEngine.RouteIdentity(sourceID: 1, sourceUID: "seiren", fxDeviceID: 10)
 
     private func makeEngine(microphoneAccess: (@MainActor () -> MonitorEngine.MicrophoneAccess)? = nil)
         -> MonitorEngine {
@@ -88,7 +89,7 @@ final class MonitorEngineTests: XCTestCase {
         let engine = makeEngine(microphoneAccess: { access.value })
         defer { engine.shutdown() }
         engine.setMode(.always)
-        engine.recordStartResult(.failed(-1), sourceID: 1, fxDeviceID: 10)
+        engine.recordStartResult(.failed(-1), route: route)
         XCTAssertTrue(engine.isRetryScheduled)
 
         access.value = .denied
@@ -267,55 +268,61 @@ final class MonitorEngineTests: XCTestCase {
     func testStartRetryBackoffTable() {
         var failure: MonitorEngine.StartFailure?
         for delay in [5.0, 10, 20, 60, 60] {
-            failure = MonitorEngine.StartFailure.recording(result: .failed(-1), sourceID: 1,
-                                                            fxDeviceID: 10, now: 100, previous: failure)
+            failure = MonitorEngine.StartFailure.recording(result: .failed(-1), route: route,
+                                                           now: 100, previous: failure)
             let cases: [(UInt32, UInt32?, TimeInterval, Bool)] = [
                 (1, 10, 100, false), (1, 10, 100 + delay - 0.001, false),
                 (1, 10, 100 + delay, true), (1, 10, 101 + delay, true),
                 (2, 10, 100, true), (1, 11, 100, true), (1, nil, 100, true),
             ]
             for (source, fx, now, expected) in cases {
-                XCTAssertEqual(MonitorEngine.shouldRetryStart(sourceID: source, fxDeviceID: fx,
+                let candidate = MonitorEngine.RouteIdentity(sourceID: source, sourceUID: route.sourceUID, fxDeviceID: fx)
+                XCTAssertEqual(MonitorEngine.shouldRetryStart(route: candidate,
                                                                failure: failure, now: now), expected)
             }
         }
-        let denied = MonitorEngine.StartFailure.recording(result: .permissionDenied, sourceID: 1,
-                                                           fxDeviceID: 10, now: 100)
-        XCTAssertFalse(MonitorEngine.shouldRetryStart(sourceID: 1, fxDeviceID: 10,
+        let denied = MonitorEngine.StartFailure.recording(result: .permissionDenied, route: route, now: 100)
+        XCTAssertFalse(MonitorEngine.shouldRetryStart(route: route,
                                                       failure: denied, now: 104.999))
-        XCTAssertTrue(MonitorEngine.shouldRetryStart(sourceID: 1, fxDeviceID: 10,
+        XCTAssertTrue(MonitorEngine.shouldRetryStart(route: route,
                                                      failure: denied, now: 105))
-        XCTAssertTrue(MonitorEngine.shouldRetryStart(sourceID: 2, fxDeviceID: 10,
+        let moved = MonitorEngine.RouteIdentity(sourceID: 2, sourceUID: route.sourceUID, fxDeviceID: 10)
+        XCTAssertTrue(MonitorEngine.shouldRetryStart(route: moved,
                                                      failure: denied, now: 100))
-        let cleared = MonitorEngine.StartFailure.recording(result: .running, sourceID: 1,
-                                                            fxDeviceID: 10, now: 101, previous: failure)
+        let cleared = MonitorEngine.StartFailure.recording(result: .running, route: route,
+                                                           now: 101, previous: failure)
         XCTAssertNil(cleared)
-        XCTAssertTrue(MonitorEngine.shouldRetryStart(sourceID: 1, fxDeviceID: 10,
+        XCTAssertTrue(MonitorEngine.shouldRetryStart(route: route,
                                                      failure: cleared, now: 101))
-        let directFailure = MonitorEngine.StartFailure.recording(result: .failed(-1), sourceID: 1,
-                                                                  fxDeviceID: nil, now: 100)
-        XCTAssertFalse(MonitorEngine.shouldRetryStart(sourceID: 1, fxDeviceID: nil,
+        let direct = MonitorEngine.RouteIdentity(sourceID: 1, sourceUID: route.sourceUID, fxDeviceID: nil)
+        let directFailure = MonitorEngine.StartFailure.recording(result: .failed(-1), route: direct, now: 100)
+        XCTAssertFalse(MonitorEngine.shouldRetryStart(route: direct,
                                                       failure: directFailure, now: 104))
-        XCTAssertTrue(MonitorEngine.shouldRetryStart(sourceID: 1, fxDeviceID: 10,
+        XCTAssertTrue(MonitorEngine.shouldRetryStart(route: route,
                                                      failure: directFailure, now: 100))
     }
 
     func testStartFailureCountResetsWhenSourceOrFXChanges() {
-        let first = MonitorEngine.StartFailure.recording(result: .failed(-1), sourceID: 1,
-                                                          fxDeviceID: 10, now: 100)
-        let repeated = MonitorEngine.StartFailure.recording(result: .failed(-2), sourceID: 1,
-                                                             fxDeviceID: 10, now: 105, previous: first)
+        let first = MonitorEngine.StartFailure.recording(result: .failed(-1), route: route, now: 100)
+        let repeated = MonitorEngine.StartFailure.recording(result: .failed(-2), route: route,
+                                                            now: 105, previous: first)
         XCTAssertEqual(first?.consecutiveFailures, 1)
         XCTAssertEqual(repeated?.consecutiveFailures, 2)
-        for (source, fx) in [(UInt32(2), UInt32?(10)), (1, 11), (1, nil)] {
-            let changed = MonitorEngine.StartFailure.recording(result: .failed(-1), sourceID: source,
-                                                                fxDeviceID: fx, now: 115, previous: repeated)
+        let otherRoutes: [MonitorEngine.RouteIdentity] = [
+            .init(sourceID: 2, sourceUID: route.sourceUID, fxDeviceID: 10),
+            .init(sourceID: 1, sourceUID: "replacement", fxDeviceID: 10),
+            .init(sourceID: 1, sourceUID: route.sourceUID, fxDeviceID: 11),
+            .init(sourceID: 1, sourceUID: route.sourceUID, fxDeviceID: nil),
+        ]
+        for otherRoute in otherRoutes {
+            let changed = MonitorEngine.StartFailure.recording(result: .failed(-1), route: otherRoute,
+                                                               now: 115, previous: repeated)
             XCTAssertEqual(changed?.consecutiveFailures, 1)
         }
-        let denied = MonitorEngine.StartFailure.recording(result: .permissionDenied, sourceID: 1,
-                                                           fxDeviceID: 10, now: 115, previous: repeated)
-        let afterDenial = MonitorEngine.StartFailure.recording(result: .failed(-1), sourceID: 1,
-                                                                fxDeviceID: 10, now: 120, previous: denied)
+        let denied = MonitorEngine.StartFailure.recording(result: .permissionDenied, route: route,
+                                                          now: 115, previous: repeated)
+        let afterDenial = MonitorEngine.StartFailure.recording(result: .failed(-1), route: route,
+                                                               now: 120, previous: denied)
         XCTAssertEqual(afterDenial?.consecutiveFailures, 1)
     }
 
@@ -323,7 +330,7 @@ final class MonitorEngineTests: XCTestCase {
         let engine = makeEngine()
         defer { engine.shutdown() }
         engine.setMode(.always)
-        engine.recordStartResult(.failed(-1), sourceID: 1, fxDeviceID: 10)
+        engine.recordStartResult(.failed(-1), route: route)
         XCTAssertTrue(engine.isRetryScheduled)
         engine.setMode(.off)
         XCTAssertFalse(engine.isRetryScheduled)
@@ -332,7 +339,7 @@ final class MonitorEngineTests: XCTestCase {
     func testRetryTimerIsCancelledOnShutdown() {
         let engine = makeEngine()
         engine.setMode(.always)
-        engine.recordStartResult(.failed(-1), sourceID: 1, fxDeviceID: 10)
+        engine.recordStartResult(.failed(-1), route: route)
         XCTAssertTrue(engine.isRetryScheduled)
         engine.shutdown()
         XCTAssertFalse(engine.isRetryScheduled)
@@ -345,7 +352,7 @@ final class MonitorEngineTests: XCTestCase {
         let engine = makeEngine()
         defer { engine.shutdown() }
         engine.setMode(.always)
-        engine.recordStartResult(.failed(-1), sourceID: 1, fxDeviceID: 10)
+        engine.recordStartResult(.failed(-1), route: route)
         XCTAssertTrue(engine.isRetryScheduled)
         engine.setStandbyAllowed(false)
         XCTAssertEqual(engine.state, .noDevice)
@@ -356,9 +363,9 @@ final class MonitorEngineTests: XCTestCase {
         let engine = makeEngine()
         defer { engine.shutdown() }
         engine.setMode(.always)
-        engine.recordStartResult(.failed(-1), sourceID: 1, fxDeviceID: 10)
+        engine.recordStartResult(.failed(-1), route: route)
         XCTAssertTrue(engine.isRetryScheduled)
-        engine.recordStartResult(.running, sourceID: 1, fxDeviceID: 10)
+        engine.recordStartResult(.running, route: route)
         XCTAssertNil(engine.startFailure)
         XCTAssertFalse(engine.isRetryScheduled)
     }
@@ -367,9 +374,9 @@ final class MonitorEngineTests: XCTestCase {
         let engine = makeEngine()
         defer { engine.shutdown() }
         engine.setMode(.always)
-        engine.recordStartResult(.failed(-1), sourceID: 1, fxDeviceID: 10)
+        engine.recordStartResult(.failed(-1), route: route)
         XCTAssertTrue(engine.isRetryScheduled)
-        engine.recordStartResult(.permissionDenied, sourceID: 1, fxDeviceID: 10)
+        engine.recordStartResult(.permissionDenied, route: route)
         XCTAssertFalse(engine.isRetryScheduled)
     }
 
@@ -378,7 +385,7 @@ final class MonitorEngineTests: XCTestCase {
         defer { engine.shutdown() }
         engine.setMode(.always)
         for result in [MonitorEngine.State.failed(-1), .permissionDenied] {
-            engine.recordStartResult(result, sourceID: 1, fxDeviceID: 10)
+            engine.recordStartResult(result, route: route)
             XCTAssertNotNil(engine.startFailure)
             XCTAssertEqual(engine.state, result)
             engine.retryNow()
@@ -392,27 +399,27 @@ final class MonitorEngineTests: XCTestCase {
         let engine = makeEngine()
         defer { engine.shutdown() }
         engine.setMode(.always)
-        for _ in 1...4 { engine.recordStartResult(.failed(-1), sourceID: 1, fxDeviceID: 10) }
+        for _ in 1...4 { engine.recordStartResult(.failed(-1), route: route) }
         let recorded = try XCTUnwrap(engine.startFailure)
         XCTAssertEqual(recorded.consecutiveFailures, 4)
         XCTAssertTrue(engine.isRetryScheduled)
         let tenSecondsLater = recorded.time + 10
-        XCTAssertFalse(MonitorEngine.shouldRetryStart(sourceID: 1, fxDeviceID: 10,
+        XCTAssertFalse(MonitorEngine.shouldRetryStart(route: route,
                                                       failure: engine.startFailure, now: tenSecondsLater))
 
         engine.setMode(.always)
         XCTAssertEqual(engine.startFailure, recorded)
-        XCTAssertFalse(MonitorEngine.shouldRetryStart(sourceID: 1, fxDeviceID: 10,
+        XCTAssertFalse(MonitorEngine.shouldRetryStart(route: route,
                                                       failure: engine.startFailure, now: tenSecondsLater))
 
         engine.setMode(.off)
         engine.setMode(.always)
         XCTAssertNil(engine.startFailure)
         XCTAssertFalse(engine.isRetryScheduled)
-        XCTAssertTrue(MonitorEngine.shouldRetryStart(sourceID: 1, fxDeviceID: 10,
+        XCTAssertTrue(MonitorEngine.shouldRetryStart(route: route,
                                                      failure: engine.startFailure, now: tenSecondsLater))
 
-        engine.recordStartResult(.failed(-1), sourceID: 1, fxDeviceID: 10)
+        engine.recordStartResult(.failed(-1), route: route)
         XCTAssertEqual(engine.startFailure?.consecutiveFailures, 1)
     }
 
@@ -420,7 +427,7 @@ final class MonitorEngineTests: XCTestCase {
         let engine = makeEngine()
         defer { engine.shutdown() }
         engine.setMode(.always)
-        engine.recordStartResult(.failed(-1), sourceID: 1, fxDeviceID: 10)
+        engine.recordStartResult(.failed(-1), route: route)
         XCTAssertTrue(engine.isRetryScheduled)
 
         clock.advance(by: 4.999)
