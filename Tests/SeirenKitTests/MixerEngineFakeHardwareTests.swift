@@ -120,6 +120,72 @@ final class MixerEngineFakeHardwareTests: XCTestCase {
         XCTAssertTrue(hardware.calls.isEmpty, "nothing may be created without Stream Mix")
     }
 
+    func testStreamMixMicrophoneArrivesAfterItsFeederAndDisappearsWhileRecording() {
+        let hardware = FakeMixerHardware(devices: [fx, streamMixFeeder],
+                                         processes: [ownProcess, obs], ownProcess: ownProcess.id)
+        let mixer = MixerEngine(hardware: hardware, clock: clock)
+        defer { mixer.shutdown() }
+        XCTAssertEqual(mixer.availability, .needsDriverUpdate)
+        mixer.setEnabled(true)
+        XCTAssertEqual(mixer.state, .needsDriverUpdate)
+        XCTAssertEqual(tapsCreated(hardware), 0)
+
+        hardware.devices.append(streamMix)
+        hardware.fireDevicesChanged()
+        XCTAssertEqual(mixer.availability, .idle)
+        XCTAssertEqual(mixer.state, .idle)
+        XCTAssertEqual(tapsCreated(hardware), 0)
+
+        startRecording(obs, on: hardware)
+        hardware.fireDevicesChanged()
+        XCTAssertEqual(mixer.state, .running)
+        XCTAssertEqual(startAttempts(hardware), 1)
+
+        hardware.devices.removeAll { $0.id == streamMix.id }
+        hardware.fireDevicesChanged()
+        XCTAssertEqual(mixer.availability, .needsDriverUpdate)
+        XCTAssertEqual(mixer.state, .needsDriverUpdate)
+        XCTAssertTrue(hardware.taps.isEmpty)
+        XCTAssertTrue(hardware.aggregates.isEmpty)
+        XCTAssertTrue(hardware.ioProcs.isEmpty)
+    }
+
+    func testInputOnlyStreamMixNeedsItsFeederWhileRecording() {
+        let hardware = FakeMixerHardware(devices: [fx, streamMix],
+                                         processes: [ownProcess, obs], ownProcess: ownProcess.id)
+        let mixer = MixerEngine(hardware: hardware, clock: clock)
+        defer { mixer.shutdown() }
+        mixer.setEnabled(true)
+        startRecording(obs, on: hardware)
+        XCTAssertEqual(mixer.availability, .needsDriverUpdate)
+        XCTAssertEqual(mixer.state, .needsDriverUpdate)
+        XCTAssertEqual(tapsCreated(hardware), 0)
+
+        hardware.devices.append(streamMixFeeder)
+        hardware.fireDevicesChanged()
+        XCTAssertEqual(mixer.state, .running)
+
+        hardware.devices.removeAll { $0.id == streamMixFeeder.id }
+        hardware.fireDevicesChanged()
+        XCTAssertEqual(mixer.availability, .needsDriverUpdate)
+        XCTAssertEqual(mixer.state, .needsDriverUpdate)
+        XCTAssertTrue(hardware.runningIOProcs.isEmpty)
+    }
+
+    func testLegacyDuplexStreamMixCanRecordWithoutAFeeder() {
+        var duplex = streamMix
+        duplex.outputStreams = 1
+        let hardware = FakeMixerHardware(devices: [fx, duplex],
+                                         processes: [ownProcess, obs], ownProcess: ownProcess.id)
+        let mixer = MixerEngine(hardware: hardware, clock: clock)
+        defer { mixer.shutdown() }
+        XCTAssertEqual(mixer.availability, .idle)
+        mixer.setEnabled(true)
+        startRecording(obs, on: hardware)
+        XCTAssertEqual(mixer.state, .running)
+        XCTAssertEqual(hardware.runningIOProcs.count, 1)
+    }
+
     // MARK: Failed starts
 
     func testTapCreationFailureDestroysTheTapsAlreadyCreated() throws {
