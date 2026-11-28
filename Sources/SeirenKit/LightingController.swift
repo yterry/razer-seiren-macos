@@ -183,23 +183,24 @@ public final class LightingSession {
                 if self.framing != nil { throw LightingError.io(g) }
                 return nil
             }
-            lastRead = Array(buf.prefix(max(0, min(Int(len), buf.count))))
-            if let reply = parseReply(from: buf, matching: report, framing: framing) {
-                if reply.status == RazerReport.ReplyStatus.busy.rawValue { continue }
-                return reply
-            }
+            let read = Self.parseRead(from: buf, length: len, matching: report, framing: framing)
+            lastRead = read.bytes
+            if let reply = read.reply { return reply }
         }
         return nil
     }
 
-    /// Parse a GET_REPORT buffer into the reply for `report`, tolerating both
-    /// ID-stripped and ID-prefixed replies (the counterpart of the send-side
-    /// ambiguity). A real reply echoes our transaction id AND command
-    /// class/id, and carries a known status - anything else at a given offset
-    /// is a misparse, not a match (the report-ID byte 0x07 read at the wrong
-    /// offset can otherwise masquerade as a status).
-    private func parseReply(from buf: [UInt8], matching report: RazerReport,
-                            framing: Framing) -> RazerReport.Reply? {
+    /// Keep the bytes GET_REPORT returned for diagnostics. A matching, non-busy
+    /// reply ends the poll. An incomplete, unrelated or busy reply needs another read.
+    ///
+    /// Both ID-stripped and ID-prefixed replies are tolerated (the counterpart
+    /// of the send-side ambiguity). A real reply echoes our transaction id AND
+    /// command class/id, and carries a known status - anything else at a given
+    /// offset is a misparse (the report-ID byte 0x07 read at the wrong offset
+    /// can otherwise masquerade as a status).
+    static func parseRead(from buf: [UInt8], length: Int, matching report: RazerReport,
+                          framing: Framing) -> (bytes: [UInt8], reply: RazerReport.Reply?) {
+        let bytes = Array(buf.prefix(max(0, length)))
         // With an ID-prefixed send framing the reply is ID-prefixed too, so
         // prefer that offset; keep the other as a fallback.
         let offsets: [Int]
@@ -208,20 +209,17 @@ public final class LightingSession {
         case .bare, .bareTrimmed: offsets = [0, 1]
         }
         for offset in offsets {
-            if offset == 1, buf.first != SeirenV3ProLighting.hidReportID { continue }
-            var body = Array(buf.dropFirst(offset).prefix(RazerReport.bodyLength))
-            if body.count < RazerReport.bodyLength {
-                body += [UInt8](repeating: 0, count: RazerReport.bodyLength - body.count)
-            }
+            if offset == 1, bytes.first != SeirenV3ProLighting.hidReportID { continue }
+            let body = Array(bytes.dropFirst(offset).prefix(RazerReport.bodyLength))
             guard let reply = RazerReport.Reply(body: body),
                   reply.transactionId == report.transactionId,
                   reply.commandClass == report.commandClass,
                   reply.commandId == report.commandId,
                   RazerReport.ReplyStatus(rawValue: reply.status) != nil
             else { continue }
-            return reply
+            return (bytes, reply.status == RazerReport.ReplyStatus.busy.rawValue ? nil : reply)
         }
-        return nil
+        return (bytes, nil)
     }
 
     // MARK: High-level commands

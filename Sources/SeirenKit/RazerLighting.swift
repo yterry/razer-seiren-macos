@@ -92,7 +92,7 @@ public struct RazerReport: Equatable, Sendable {
         case notSupported = 0x05
     }
 
-    /// Parse a 64-byte reply body read back from the device.
+    /// A reply body may omit trailing bytes after its declared arguments.
     public struct Reply: Equatable, Sendable {
         public var status: UInt8
         public var transactionId: UInt8
@@ -104,13 +104,15 @@ public struct RazerReport: Equatable, Sendable {
         public var isSuccess: Bool { status == ReplyStatus.success.rawValue }
 
         public init?(body: [UInt8]) {
-            guard body.count == RazerReport.bodyLength else { return nil }
+            guard (8...RazerReport.bodyLength).contains(body.count) else { return nil }
+            let argumentCount = Int(body[5])
+            guard argumentCount <= RazerReport.maxArgs, body.count >= 8 + argumentCount else { return nil }
             status = body[0]
             transactionId = body[1]
             dataSize = body[5]
             commandClass = body[6]
             commandId = body[7]
-            args = Array(body[8..<(8 + Int(min(dataSize, UInt8(RazerReport.maxArgs))))])
+            args = Array(body[8..<(8 + argumentCount)])
         }
     }
 }

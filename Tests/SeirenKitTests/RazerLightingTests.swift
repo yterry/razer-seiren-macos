@@ -113,6 +113,64 @@ final class RazerLightingTests: XCTestCase {
         XCTAssertNil(RazerReport.Reply(body: [0x02, 0x00]))
     }
 
+    func testCompleteReplyWithOrWithoutTailPadding() {
+        let request = RazerCommand.getFirmwareVersion(txn: 9)
+        let headerAndArgs: [UInt8] = [2, 9, 0, 0, 0, 2, 0, 0x81, 1, 3]
+        let body = headerAndArgs + [UInt8](repeating: 0, count: 64 - headerAndArgs.count)
+        for prefix: [UInt8] in [[], [0x07]] {
+            let buffer = prefix + body
+            for length in [buffer.count, buffer.count - 1, prefix.count + headerAndArgs.count] {
+                for framing in LightingSession.Framing.allCases {
+                    let read = LightingSession.parseRead(from: buffer, length: length,
+                                                         matching: request, framing: framing)
+                    XCTAssertEqual(read.reply?.args, [1, 3], "\(framing), \(length) bytes")
+                }
+            }
+        }
+    }
+
+    func testReplyRequiresWholeHeaderAndSizeWithinCapacity() {
+        // An unread command ID would match this request if it were filled with zero.
+        let request = RazerReport(transactionId: 9, dataSize: 0, commandClass: 0, commandId: 0, args: [])
+        var body = request.encoded()
+        body[0] = 2
+        for prefix: [UInt8] in [[], [0x07]] {
+            let read = LightingSession.parseRead(from: prefix + body, length: prefix.count + 7,
+                                                 matching: request, framing: .prefixed)
+            XCTAssertNil(read.reply)
+            XCTAssertNotNil(LightingSession.parseRead(from: prefix + body, length: prefix.count + 8,
+                                                      matching: request, framing: .prefixed).reply)
+        }
+
+        body[5] = UInt8(RazerReport.maxArgs)
+        XCTAssertEqual(LightingSession.parseRead(from: body, length: 8 + RazerReport.maxArgs,
+                                                matching: request, framing: .bare).reply?.args.count,
+                       RazerReport.maxArgs)
+        body[5] += 1
+        XCTAssertNil(LightingSession.parseRead(from: body, length: body.count,
+                                              matching: request, framing: .bare).reply)
+    }
+
+    func testReadRetriesTruncatedStaleAndBusyReplies() {
+        let request = RazerCommand.getFirmwareVersion(txn: 9)
+        for prefix: [UInt8] in [[], [0x07]] {
+            let reads: [(status: UInt8, txn: UInt8, bodyLength: Int)] = [
+                (2, 9, 9), (2, 8, 10), (1, 9, 10), (2, 9, 10),
+            ]
+            var replies: [[UInt8]?] = []
+            for read in reads {
+                let headerAndArgs = [read.status, read.txn, 0, 0, 0, 2, 0, 0x81, 1, 0]
+                let buffer = prefix + headerAndArgs + [UInt8](repeating: 0, count: 65 - prefix.count - 10)
+                let length = prefix.count + read.bodyLength
+                let result = LightingSession.parseRead(from: buffer, length: length,
+                                                       matching: request, framing: .bare)
+                XCTAssertEqual(result.bytes, Array(buffer.prefix(length)))
+                replies.append(result.reply?.args)
+            }
+            XCTAssertEqual(replies, [nil, nil, nil, [1, 0]])
+        }
+    }
+
     func testRGBHexParsing() {
         XCTAssertEqual(RGB(hex: "00FF00"), RGB(0, 255, 0))
         XCTAssertEqual(RGB(hex: "#1A2b3C"), RGB(0x1A, 0x2B, 0x3C))
