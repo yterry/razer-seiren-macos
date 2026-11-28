@@ -190,17 +190,19 @@ public final class Settings {
 
     // MARK: Lighting
 
-    /// The user's lighting choice, or nil if they never set one - in which case
-    /// the app must not touch the device's lights at all.
+    /// The user's lighting choice, or nil to leave the lights alone when the
+    /// saved effect is missing or invalid.
     public var lightingState: LightingState? {
         get {
-            guard defaults.object(forKey: Key.lightEffect) != nil,
-                  let effect = ChromaEffect(rawValue: UInt8(clamping: defaults.integer(forKey: Key.lightEffect)))
+            // NSNumber also bridges plist booleans and reals. Only integers are effect IDs.
+            guard let number = defaults.object(forKey: Key.lightEffect) as? NSNumber,
+                  CFGetTypeID(number) == CFNumberGetTypeID(), !CFNumberIsFloatType(number),
+                  let raw = UInt8(exactly: number), let effect = ChromaEffect(rawValue: raw)
             else { return nil }
             let color = defaults.string(forKey: Key.lightColor).flatMap(RGB.init(hex:))
             let level = defaults.object(forKey: Key.lightLevel) == nil
                 ? 100 : defaults.integer(forKey: Key.lightLevel)
-            return LightingState(effect: effect, color: color, brightnessPercent: level)
+            return LightingState(effect: effect, color: color, brightnessPercent: min(max(level, 0), 100))
         }
         set {
             guard let state = newValue else {
@@ -210,8 +212,8 @@ public final class Settings {
                 return
             }
             defaults.set(Int(state.effect.rawValue), forKey: Key.lightEffect)
-            if let c = state.color { defaults.set(c.hex, forKey: Key.lightColor) }
-            defaults.set(state.brightnessPercent, forKey: Key.lightLevel)
+            defaults.set(state.color?.hex, forKey: Key.lightColor)
+            defaults.set(min(max(state.brightnessPercent, 0), 100), forKey: Key.lightLevel)
         }
     }
 }
