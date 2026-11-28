@@ -16,7 +16,10 @@ cd Downloads
 shasum -a 256 -c "$archive.sha256"
 # The tap and release verifier read the first field as a lowercase digest.
 expected=ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad
-[[ $(awk '{print $1}' "$archive.sha256") == "$expected" ]]
+if [[ $(awk '{print $1}' "$archive.sha256") != "$expected" ]]; then
+  echo "Checksum first field is not the expected lowercase digest" >&2
+  exit 1
+fi
 
 printf 'abd' > "$archive"
 if shasum -a 256 -c "$archive.sha256" >/dev/null 2>&1; then
