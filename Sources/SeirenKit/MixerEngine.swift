@@ -398,9 +398,11 @@ public final class MixerEngine {
         if current == snapshot, state == .running, let aggregate, hardware.isAlive(aggregate) { return }
         // Creating/destroying our aggregate and taps also fires listeners. Keep
         // the failure across idle/teardown so every entry point obeys backoff.
-        guard Self.shouldRetryStart(snapshot: current, failure: startFailure,
-                                    now: clock.uptime) else { return }
         let previous = startFailure
+        if let previous, !Self.shouldRetryStart(snapshot: current, failure: previous, now: clock.uptime) {
+            state = .failed(previous.status)
+            return
+        }
         teardown()
         snapshot = current
         let status = start(current)
