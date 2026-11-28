@@ -541,6 +541,7 @@ public final class MonitorEngine {
     private var retryGeneration = 0
     var isRetryScheduled: Bool { retryTimer != nil }
     private var stallTimer: (any EngineTimer)?
+    private var stallGeneration = 0
     private var stallLastCount = 0
     private var stallUnchangedChecks = 0
     /// The failure the last stall recorded. A start that works clears
@@ -1347,14 +1348,18 @@ public final class MonitorEngine {
     private func startStallCheck() {
         stopStallCheck()
         stallLastCount = hardware.routeCallbackCount
+        let generation = stallGeneration
         stallTimer = clock.schedule(after: Self.stallCheckInterval, repeats: true) { [weak self] in
-            self?.checkForStall()
+            guard let self, self.stallGeneration == generation else { return }
+            self.checkForStall()
         }
     }
 
     private func stopStallCheck() {
         stallTimer?.cancel()
         stallTimer = nil
+        // A firing already queued on the main actor belongs to the old route.
+        stallGeneration += 1
         stallUnchangedChecks = 0
     }
 

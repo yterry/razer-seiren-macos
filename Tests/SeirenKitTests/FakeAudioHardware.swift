@@ -312,6 +312,11 @@ final class FakeClock: EngineClock {
     /// Timers scheduled and neither cancelled nor, for one-shot timers, fired.
     var pendingTimerCount: Int { timers.filter { !$0.isCancelled }.count }
 
+    /// Capture one firing as if the timer had already queued it on the main actor.
+    func pendingRepeatingAction(every interval: TimeInterval) -> (@MainActor () -> Void)? {
+        timers.first { !$0.isCancelled && $0.repeats && $0.interval == interval }?.action
+    }
+
     func schedule(after interval: TimeInterval, repeats: Bool,
                   _ action: @escaping @MainActor @Sendable () -> Void) -> any EngineTimer {
         precondition(!repeats || interval > 0, "a repeating timer needs a positive interval")

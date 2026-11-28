@@ -1,6 +1,7 @@
 import Foundation
 
-/// A timer scheduled on an `EngineClock`. Cancelling stops every later firing.
+/// A timer scheduled on an `EngineClock`. Cancelling stops the timer from
+/// firing again, but an action already queued on the main actor can still run.
 @MainActor
 package protocol EngineTimer: AnyObject {
     func cancel()
