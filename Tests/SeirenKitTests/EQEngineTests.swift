@@ -239,6 +239,86 @@ final class EQEngineTests: XCTestCase {
         XCTAssertEqual(measureGainDB(at: 4000), 0.0, accuracy: 0.05, "disabled → passthrough")
     }
 
+    @MainActor
+    func testDisablingEQClearsBothMonoBanks() {
+        let eq = EQEngine()
+        eq.setPreset(.podcast)
+        eq.setEnabled(true)
+        let silence = [Float](repeating: 0, count: 8)
+        var freshSilence = silence
+        processMono(&freshSilence, bank: 0)
+        var freshQuiet: [Float] = [0.1]
+        processMono(&freshQuiet, bank: 0)
+
+        eq.reset()
+        for bank: Int32 in [0, 1] {
+            var impulse: [Float] = [2]
+            processMono(&impulse, bank: bank)
+        }
+        eq.setEnabled(false)
+        // Only the broadcast bank processes this block. Both banks must reset.
+        let input: [Float] = [-0.0, 0.25, -1]
+        var bypassed = input
+        processMono(&bypassed, bank: 1)
+        XCTAssertEqual(bypassed.map(\.bitPattern), input.map(\.bitPattern))
+
+        eq.setEnabled(true)
+        for bank: Int32 in [0, 1] {
+            var tail = silence
+            processMono(&tail, bank: bank)
+            XCTAssertEqual(tail, freshSilence, "filter history in bank \(bank)")
+            var quiet: [Float] = [0.1]
+            processMono(&quiet, bank: bank)
+            XCTAssertEqual(quiet, freshQuiet, "limiter gain in bank \(bank)")
+        }
+    }
+
+    @MainActor
+    func testFlatPresetRestoresInterleavedLimiterGain() {
+        func processStereo(_ samples: inout [Float]) {
+            samples.withUnsafeMutableBufferPointer {
+                seiren_dsp_process($0.baseAddress, Int32($0.count / 2), 2)
+            }
+        }
+        let eq = EQEngine()
+        eq.setPreset(.podcast)
+        eq.setEnabled(true)
+        let quiet: [Float] = [0.1, -0.05, 0.05, 0.1]
+        var fresh = quiet
+        processStereo(&fresh)
+
+        eq.reset()
+        var loud: [Float] = [2, 0]
+        processStereo(&loud)
+        XCTAssertEqual(loud[0], ceiling, accuracy: 0.000001)
+        eq.setPreset(.flat)
+        let input: [Float] = [-0.0, 1, -1, 0.125]
+        var bypassed = input
+        processStereo(&bypassed)
+        XCTAssertEqual(bypassed.map(\.bitPattern), input.map(\.bitPattern))
+
+        eq.setPreset(.podcast)
+        var resumed = quiet
+        processStereo(&resumed)
+        XCTAssertEqual(resumed, fresh)
+    }
+
+    @MainActor
+    func testUninterruptedEQPreservesHistoryAcrossBlocks() {
+        let eq = EQEngine()
+        eq.setPreset(.podcast)
+        eq.setEnabled(true)
+        var impulse: [Float] = [0.25]
+        var tail = [Float](repeating: 0, count: 8)
+        var continuous = impulse + tail
+        processMono(&continuous, bank: 0)
+        XCTAssertTrue(continuous.dropFirst().contains { $0 != 0 })
+
+        processMono(&impulse, bank: 1)
+        processMono(&tail, bank: 1)
+        XCTAssertEqual(impulse + tail, continuous)
+    }
+
     // MARK: Noise gate
 
     /// RMS of a tone after the gate, at a given amplitude, after letting the

@@ -43,8 +43,9 @@ extern "C" {
 /// @param coeffs    Pointer to (nSections * 5) floats, laid out per section as
 ///                  {b0, b1, b2, a1, a2} already normalized by a0. May be NULL.
 /// @param nSections Number of biquad sections. Pass 0 (or coeffs == NULL) to
-///                  DISABLE the EQ — the RT thread will then pass audio through
-///                  untouched.
+///                  disable the EQ. When the RT thread adopts the bypass, it
+///                  clears both banks' filter history, restores their limiter
+///                  gains to unity, and passes audio through untouched.
 ///
 /// Thread-safety: safe to call concurrently with seiren_dsp_process() and
 /// seiren_dsp_process_mono() running on one RT thread, at any rate. Internally

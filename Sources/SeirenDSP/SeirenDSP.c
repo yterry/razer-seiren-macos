@@ -141,9 +141,8 @@ static float limiter_clamp(float s)
     return fmaxf(-LIMITER_CEILING, fminf(LIMITER_CEILING, s));
 }
 
-// One limiter per filter-state bank, owned by the RT thread like g_z: gains are
-// reset by seiren_dsp_reset, the release by seiren_dsp_set_sample_rate, both
-// between IO cycles.
+// One limiter per filter-state bank, owned by the RT thread like g_z.
+// The device sample rate sets the release between IO cycles.
 _Static_assert(SEIREN_DSP_MAX_CHANNELS == 2, "one initializer per state bank");
 static peak_limiter g_limiter[SEIREN_DSP_MAX_CHANNELS] = {
     {1, LIMITER_RELEASE_48K}, {1, LIMITER_RELEASE_48K},
@@ -220,10 +219,22 @@ void seiren_dsp_publish(const float *coeffs, int nSections)
     handoff_publish(&g_eq, nb, free);
 }
 
+static void reset_eq_state(void)
+{
+    memset(g_z, 0, sizeof(g_z));
+    for (int c = 0; c < SEIREN_DSP_MAX_CHANNELS; c++) g_limiter[c].gain = 1;
+}
+
+static const eq_block *adopt_eq(void)
+{
+    const int was_active = g_eq.current != NULL;
+    if (handoff_adopt(&g_eq) && was_active && g_eq.current == NULL) reset_eq_state();
+    return g_eq.current;
+}
+
 void seiren_dsp_process(float *interleaved, int frames, int channels)
 {
-    handoff_adopt(&g_eq);
-    const eq_block *b = g_eq.current;
+    const eq_block *b = adopt_eq();
     if (b == NULL || b->nSections <= 0 || interleaved == NULL || frames <= 0) {
         return; // EQ disabled → passthrough
     }
@@ -276,8 +287,7 @@ void seiren_dsp_process(float *interleaved, int frames, int channels)
 
 void seiren_dsp_process_mono(float *x, int frames, int stateIndex)
 {
-    handoff_adopt(&g_eq);
-    const eq_block *b = g_eq.current;
+    const eq_block *b = adopt_eq();
     if (b == NULL || b->nSections <= 0 || x == NULL || frames <= 0) return;
     if (stateIndex < 0 || stateIndex >= SEIREN_DSP_MAX_CHANNELS) stateIndex = 0;
 
@@ -317,8 +327,7 @@ void seiren_dsp_set_sample_rate(double sampleRate)
 
 void seiren_dsp_reset(void)
 {
-    memset(g_z, 0, sizeof(g_z));
-    for (int c = 0; c < SEIREN_DSP_MAX_CHANNELS; c++) g_limiter[c].gain = 1;
+    reset_eq_state();
     memset(g_gate_env, 0, sizeof(g_gate_env));
     memset(g_gate_gain, 0, sizeof(g_gate_gain));
     memset(g_gate_hold, 0, sizeof(g_gate_hold));
