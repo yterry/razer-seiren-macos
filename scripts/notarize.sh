@@ -21,7 +21,14 @@ if [[ -n "${APPLE_ID:-}" && -n "${APPLE_TEAM_ID:-}" && -n "${NOTARY_PASSWORD:-}"
   CRED=(--apple-id "${APPLE_ID}" --team-id "${APPLE_TEAM_ID}" --password "${NOTARY_PASSWORD}")
 fi
 
-json_field() { python3 -c "import json,sys; print(json.load(sys.stdin).get('$1',''))"; }
+json_field() {
+  python3 -c '
+import json, sys
+value = json.load(sys.stdin).get(sys.argv[1])
+if isinstance(value, str) and value.strip():
+    print(value)
+' "$1"
+}
 
 # Submit WITHOUT --wait and poll the status ourselves: Apple's processing runs
 # for many minutes, and a single dropped connection inside `--wait` has failed
@@ -36,8 +43,10 @@ for attempt in 1 2 3; do
     break
   fi
   SUB_ID=""
-  echo "    submit failed; retrying in 30s"
-  sleep 30
+  if [[ "$attempt" != 3 ]]; then
+    echo "    submit failed; retrying in 30s"
+    sleep 30
+  fi
 done
 [[ -n "${SUB_ID}" ]] || { echo "==> giving up: could not submit"; exit 1; }
 echo "    submission id: ${SUB_ID}"
