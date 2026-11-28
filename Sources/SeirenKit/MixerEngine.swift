@@ -159,7 +159,8 @@ public final class MixerEngine {
     public var availability: State {
         Self.runPolicy(enabled: true, supportedOS: Self.supportedOS,
                        hasFX: hardware.fxDevice() != nil,
-                       hasStreamMix: hardware.streamMixOutputDevice() != nil, hasRecorders: false)
+                       hasStreamMix: hardware.streamMixDevice() != nil && hardware.streamMixOutputDevice() != nil,
+                       hasRecorders: false)
     }
 
     public var diagnostics: Diagnostics {
@@ -351,7 +352,7 @@ public final class MixerEngine {
             !Self.shouldIgnoreRecorder(bundleID: $0.bundleID, appBundleID: Bundle.main.bundleIdentifier)
         }
         let desired = Self.runPolicy(enabled: isEnabled, supportedOS: Self.supportedOS,
-            hasFX: fx != nil, hasStreamMix: mixOutput != nil,
+            hasFX: fx != nil, hasStreamMix: mix != nil && mixOutput != nil,
             hasRecorders: runWithoutRecorder || !recorders.isEmpty)
         guard desired == .running, let fx, let mixOutput else {
             teardown(); snapshot = nil; state = desired
