@@ -1,0 +1,38 @@
+#!/usr/bin/env bash
+set -eu
+
+bundle=${!#}
+[[ -d "$bundle" ]]
+name=${bundle##*/}
+case " $* " in
+  *' --verify '*)
+    if [[ "$SCENARIO" == "signature-$name" ]]; then
+      echo "$name: invalid signature (code or signature have been modified)" >&2
+      exit 1
+    fi
+    echo "$bundle: valid on disk" >&2
+    ;;
+  *' --entitlements '*)
+    [[ "$name" == Seiren.app ]]
+    audio=true
+    if [[ "$SCENARIO" == entitlement ]]; then audio=false; fi
+    cat <<EOF
+<?xml version="1.0" encoding="UTF-8"?>
+<plist version="1.0"><dict>
+  <key>com.apple.security.device.audio-input</key><$audio/>
+</dict></plist>
+EOF
+    ;;
+  *' --display '*)
+    flags='0x10000(runtime)'
+    team=EXAMPLE123
+    if [[ "$SCENARIO" == runtime ]]; then flags='0x0(none)'; fi
+    if [[ "$SCENARIO" == team && "$name" == SeirenFX.driver ]]; then team=EXAMPLE456; fi
+    cat >&2 <<EOF
+Executable=$bundle
+CodeDirectory v=20500 size=1234 flags=$flags hashes=32+7 location=embedded
+TeamIdentifier=$team
+EOF
+    ;;
+  *) echo "unexpected codesign arguments: $*" >&2; exit 2 ;;
+esac
