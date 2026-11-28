@@ -71,8 +71,9 @@ typedef struct {
 static rt_handoff g_eq;
 
 // Per-channel, per-section biquad state (Direct Form II Transposed): z1, z2.
-// Owned exclusively by the RT thread (and zeroed by seiren_dsp_reset between
-// IO cycles). Fixed storage ⇒ no allocation on the audio thread.
+// Owned exclusively by the RT thread, which zeroes it when it adopts an EQ bypass
+// (seiren_dsp_reset also zeroes it, between IO cycles). Fixed storage ⇒ no
+// allocation on the audio thread.
 static float g_z[SEIREN_DSP_MAX_CHANNELS][SEIREN_DSP_MAX_SECTIONS][2];
 
 // Anything with magnitude below this in the filter state is flushed to zero to
