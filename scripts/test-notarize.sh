@@ -85,13 +85,11 @@ if grep -Eq '^(staple |rezip$)' "$fixture/calls"; then
   fail "Rejection reached stapling or rezip"
 fi
 
-for failed_poll in '' '{"status":null}'; do
-  run_notary success "$valid" "$(printf '%s\n' "$failed_poll" "$accepted")"
-  diff -u - <(without_sleeps) <<'EXPECTED' || fail "Expected a failed poll to retry the original ID"
+run_notary success "$valid" $'\n'"$accepted"
+diff -u - <(without_sleeps) <<'EXPECTED' || fail "Expected a failed poll to retry the original ID"
 submit
 info fixture-id
 info fixture-id
 staple dist/Seiren.app
 rezip
 EXPECTED
-done

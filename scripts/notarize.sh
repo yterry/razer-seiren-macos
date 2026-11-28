@@ -21,13 +21,14 @@ if [[ -n "${APPLE_ID:-}" && -n "${APPLE_TEAM_ID:-}" && -n "${NOTARY_PASSWORD:-}"
   CRED=(--apple-id "${APPLE_ID}" --team-id "${APPLE_TEAM_ID}" --password "${NOTARY_PASSWORD}")
 fi
 
-json_field() {
+json_field() { python3 -c "import json,sys; print(json.load(sys.stdin).get('$1',''))"; }
+submission_id() {
   python3 -c '
 import json, sys
-value = json.load(sys.stdin).get(sys.argv[1])
+value = json.load(sys.stdin).get("id")
 if isinstance(value, str) and value.strip():
     print(value)
-' "$1"
+'
 }
 
 # Submit WITHOUT --wait and poll the status ourselves: Apple's processing runs
@@ -39,7 +40,7 @@ for attempt in 1 2 3; do
   # (a failing submit here is retried, not fatal - the non-final position in
   # an if-condition is exempt from set -e, and the if makes that explicit)
   if SUB_ID="$(xcrun notarytool submit "${ZIP}" "${CRED[@]}" --output-format json \
-      | json_field id)" && [[ -n "${SUB_ID}" ]]; then
+      | submission_id)" && [[ -n "${SUB_ID}" ]]; then
     break
   fi
   SUB_ID=""
