@@ -2,7 +2,7 @@
 set -eu
 
 bundle=${!#}
-[[ -d "$bundle" ]]
+[[ -d "$bundle" ]] || { echo "unexpected codesign arguments: $*" >&2; exit 2; }
 name=${bundle##*/}
 case " $* " in
   *' --verify '*)
@@ -13,7 +13,7 @@ case " $* " in
     echo "$bundle: valid on disk" >&2
     ;;
   *' --entitlements '*)
-    [[ "$name" == Seiren.app ]]
+    [[ "$name" == Seiren.app ]] || { echo "unexpected codesign arguments: $*" >&2; exit 2; }
     audio=true
     if [[ "$SCENARIO" == entitlement ]]; then audio=false; fi
     cat <<EOF

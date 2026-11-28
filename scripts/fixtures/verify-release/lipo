@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 set -eu
 
-[[ -f "$1" && "$2" == -verify_arch ]]
+[[ -f "$1" && "$2" == -verify_arch ]] \
+  || { echo "unexpected lipo arguments: $*" >&2; exit 2; }
 binary=${1##*/}
 shift 2
 for arch in "$@"; do

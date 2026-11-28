@@ -2,7 +2,8 @@
 set -eu
 
 echo "xcrun $*" >> "$NOTARIZATION_LOG"
-[[ "$1" == stapler && "$2" == validate && -d "$3" && "${3##*/}" == Seiren.app ]]
+[[ "$1" == stapler && "$2" == validate && -d "$3" && "${3##*/}" == Seiren.app ]] \
+  || { echo "unexpected xcrun arguments: $*" >&2; exit 2; }
 if [[ "$SCENARIO" == ticket ]]; then
   echo "$3 does not have a ticket stapled to it."
   exit 65
