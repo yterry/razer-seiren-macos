@@ -101,5 +101,5 @@ ZIP="${DIST}/${APP_NAME}-${VERSION}.zip"
 echo "==> zipping ${ZIP}"
 ( cd "${DIST}" && ditto -c -k --sequesterRsrc --keepParent "${APP_NAME}.app" "$(basename "${ZIP}")" )
 
-shasum -a 256 "${ZIP}" | tee "${ZIP}.sha256"
+scripts/write-checksum.sh "${ZIP}"
 echo "==> done: ${ZIP}"

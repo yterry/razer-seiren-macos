@@ -98,9 +98,19 @@ To build the app yourself, see [Building from source](#building-from-source).
 
 Releases from **v1.1.0** on are **signed with an Apple Developer ID and notarized by Apple**, so Gatekeeper opens them cleanly - no bypass, no warnings.
 If you'd rather not trust a prebuilt binary anyway, [build it from source](#building-from-source) - the whole app is this repo, no dependencies.
-Released zips ship with a **SHA-256 checksum** so you can verify the download.
 (The old **v1.0.0** build predates the Developer ID and is unsigned; its one-time **Open Anyway** instructions live in that release's notes, and the Homebrew cask clears its quarantine flag automatically.)
 If you find a security problem, please report it privately as described in the [security policy](SECURITY.md).
+
+To verify a release before unzipping it, download the zip and its matching `.sha256` file into the same folder.
+Run this command from that folder in Terminal, replacing `X.Y.Z` with the release version.
+
+```sh
+shasum -a 256 -c Seiren-X.Y.Z.zip.sha256
+```
+
+A matching zip prints `Seiren-X.Y.Z.zip: OK`.
+Some older checksums, including v1.5.0, name the zip under `dist/`.
+For those releases, run `shasum -a 256 Seiren-X.Y.Z.zip` and compare its first field with the first field in the downloaded checksum file.
 
 ### Updates
 
