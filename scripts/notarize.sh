@@ -72,5 +72,5 @@ xcrun stapler staple "${APP}"
 echo "==> re-zipping the stapled app"
 ( cd dist && rm -f "Seiren-${VERSION}.zip" \
   && ditto -c -k --sequesterRsrc --keepParent "Seiren.app" "Seiren-${VERSION}.zip" )
-shasum -a 256 "${ZIP}" | tee "${ZIP}.sha256"
+scripts/write-checksum.sh "${ZIP}"
 echo "==> notarized + stapled. Gatekeeper opens this with no warning."

@@ -6,6 +6,7 @@ build:
 	swift build -c release
 
 test:
+	bash scripts/test-release-checksum.sh
 	bash scripts/test-driver.sh
 	swift test
 

@@ -20,7 +20,7 @@ Closes #
 ## How I tested it
 
 - [ ] `swift build` succeeds
-- [ ] `make test` passes (runs `bash scripts/test-driver.sh` and `swift test`)
+- [ ] `make test` passes
 - [ ] Smoke-tested `swift run seiren-mac` (if app/engine changed)
 
 **Device(s) tested on** (for anything touching audio/device behavior):
