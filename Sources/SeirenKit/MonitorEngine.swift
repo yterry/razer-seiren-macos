@@ -528,9 +528,7 @@ public final class MonitorEngine {
     private let clock: any EngineClock
     private var lastMicrophoneAccess: MicrophoneAccess?
     private var selectedSource: Source?
-    private var procSourceID: AudioObjectID?      // physical source of the live route
-    private var procSourceUID: String?
-    private var procFXDeviceID: AudioObjectID?    // FX identity when the route started
+    private var procRoute: RouteIdentity?
     private var observedFXDeviceID: AudioObjectID?
     private var isShutdown = false
     private var procID: AudioDeviceIOProcID?      // live IOProc, if running
@@ -778,15 +776,15 @@ public final class MonitorEngine {
         } else {
             lastRecorderPresence = nil
         }
-        let routeMatches = procID != nil && procSourceID == source?.device.id
-            && procSourceUID == source?.device.uid && procFXDeviceID == fxOutput
+        let route = source.map { RouteIdentity(sourceID: $0.device.id, sourceUID: $0.device.uid, fxDeviceID: fxOutput) }
+        let routeMatches = procID != nil && procRoute == route
             && procDeviceID.map(hardware.isAlive) == true
         let debounced = Self.debouncedRunDecision(
             decision: decision, current: state, recorderDriven: routeWasRecorderDriven, routeMatches: routeMatches,
             absenceSince: recorderAbsentSince, now: clock.uptime)
         recorderAbsentSince = debounced.absenceSince
-        if debounced.state == .running, let source {
-            ensureRunning(on: source.device.id, fx: fxOutput)
+        if debounced.state == .running, let route {
+            ensureRunning(on: route, alreadyRunning: routeMatches)
             if decision == .running, procID != nil { routeWasRecorderDriven = dependsOnRecorders }
         } else {
             let reason: String
@@ -924,19 +922,17 @@ public final class MonitorEngine {
         isStandbyRunning = false
     }
 
-    private func ensureRunning(on dev: AudioObjectID, fx: AudioObjectID?) {
-        if procID != nil, procSourceID == dev, procSourceUID == selectedSource?.device.uid,
-           procFXDeviceID == fx,
-           let procDeviceID, hardware.isAlive(procDeviceID) {
+    private func ensureRunning(on route: RouteIdentity, alreadyRunning: Bool) {
+        if alreadyRunning {
             state = .running
-            guard fxRouteFailure != nil, let fx else {
+            guard fxRouteFailure != nil else {
                 clearStartFailure()
                 return
             }
             // Direct monitoring is running in place of a failed Seiren FX
             // start. Its backoff gates the retry the same way as a failed start.
-            if Self.shouldRetryStart(sourceID: dev, fxDeviceID: fx, failure: startFailure, now: clock.uptime) {
-                retryFXRoute(source: dev, fx: fx)
+            if Self.shouldRetryStart(route: route, failure: startFailure, now: clock.uptime) {
+                retryFXRoute(on: route)
             } else if !isRetryScheduled {
                 scheduleStartRetry()
             }
@@ -944,28 +940,25 @@ public final class MonitorEngine {
         }
         // Aggregate creation/destruction fires the devices listener too. Every
         // entry point must respect backoff, including those self-made events.
-        guard Self.shouldRetryStart(sourceID: dev, fxDeviceID: fx, failure: startFailure,
-                                    now: clock.uptime) else {
+        guard Self.shouldRetryStart(route: route, failure: startFailure, now: clock.uptime) else {
             if !isRetryScheduled { scheduleStartRetry() }
             return
         }
         teardownProc(reason: "route identity changed or device gone")
-        procSourceID = dev
-        procSourceUID = selectedSource?.device.uid
-        procFXDeviceID = fx
+        procRoute = route
         let previousFailure = startFailure
-        let fxFailure = startProc(on: dev)
+        let fxFailure = startProc(on: route.sourceID)
         if state == .running, let fxFailure {
-            recordFXRouteFailure(fxFailure, sourceID: dev, fxDeviceID: fx)
+            recordFXRouteFailure(fxFailure, route: route)
         } else if startFailure == previousFailure {
             // Initial sample-rate validation can already record a restart failure.
             // Count that failed start once, even when it happens inside startProc.
-            recordStartResult(state, sourceID: dev, fxDeviceID: fx)
+            recordStartResult(state, route: route)
         }
     }
 
-    func recordStartResult(_ result: State, sourceID: AudioObjectID, fxDeviceID: AudioObjectID?) {
-        startFailure = StartFailure.recording(result: result, sourceID: sourceID, fxDeviceID: fxDeviceID,
+    func recordStartResult(_ result: State, route: RouteIdentity) {
+        startFailure = StartFailure.recording(result: result, route: route,
                                               now: clock.uptime, previous: startFailure)
         scheduleStartRetry()
         state = result
@@ -973,8 +966,8 @@ public final class MonitorEngine {
 
     /// Direct monitoring runs, but the Seiren FX start returned `status`.
     /// Counts the failure and schedules the next Seiren FX start.
-    private func recordFXRouteFailure(_ status: OSStatus, sourceID: AudioObjectID, fxDeviceID: AudioObjectID?) {
-        startFailure = StartFailure.recording(result: .failed(status), sourceID: sourceID, fxDeviceID: fxDeviceID,
+    private func recordFXRouteFailure(_ status: OSStatus, route: RouteIdentity) {
+        startFailure = StartFailure.recording(result: .failed(status), route: route,
                                               now: clock.uptime, previous: startFailure)
         scheduleStartRetry()
         fxRouteFailure = status
@@ -1063,7 +1056,7 @@ public final class MonitorEngine {
 
         // --- Creator path: route through SeirenFX -----------------------------
         var fxFailure: OSStatus?   // why the FX route didn't come up, if it didn't
-        if let fx = procFXDeviceID {
+        if let fx = procRoute?.fxDeviceID {
             switch startFXRoute(source: source, fx: fx, logsFailure: true) {
             case .started(let route):
                 adoptFXRoute(route)
@@ -1114,13 +1107,13 @@ public final class MonitorEngine {
     /// Starts the Seiren FX route while direct monitoring keeps the headphones
     /// live, and stops the direct IOProc only once the Seiren FX IOProc has
     /// started. A failed attempt leaves direct monitoring as it was.
-    private func retryFXRoute(source: AudioObjectID, fx: AudioObjectID) {
-        guard let directProc = procID, let directDevice = procDeviceID else { return }
+    private func retryFXRoute(on route: RouteIdentity) {
+        guard let fx = route.fxDeviceID, let directProc = procID, let directDevice = procDeviceID else { return }
         // `monitorIOProc` reads no DSP state, so configuring the DSP for the
         // attempt is safe while it runs. Both IOProcs write the diagnostics
         // counters until the direct one stops, which only blurs a report.
         resetDiagnostics()
-        switch startFXRoute(source: source, fx: fx, logsFailure: false) {
+        switch startFXRoute(source: route.sourceID, fx: fx, logsFailure: false) {
         case .started(let route):
             if let listener = sampleRateListener {
                 hardware.removeListener(listener)
@@ -1136,7 +1129,7 @@ public final class MonitorEngine {
             // Direct monitoring has the microphone open, so a status that could
             // mean a denial is an ordinary failure here.
             configureSampleRate(hardware.nominalRate(directDevice))
-            recordFXRouteFailure(status, sourceID: source, fxDeviceID: fx)
+            recordFXRouteFailure(status, route: route)
         }
     }
 
@@ -1186,9 +1179,7 @@ public final class MonitorEngine {
         }
         procID = nil
         procDeviceID = nil
-        procSourceID = nil
-        procSourceUID = nil
-        procFXDeviceID = nil
+        procRoute = nil
         if let agg = aggregateID {
             hardware.destroyAggregateDevice(agg)
             aggregateID = nil
@@ -1239,11 +1230,10 @@ public final class MonitorEngine {
         }
         if result != noErr {
             let failure: State = isProbablyPermissionError(result) ? .permissionDenied : .failed(result)
-            let sourceID = procSourceID
-            let fxDeviceID = procFXDeviceID
+            let route = procRoute
             teardownProc(reason: "sample-rate restart failed status=\(result)")
-            if let sourceID {
-                recordStartResult(failure, sourceID: sourceID, fxDeviceID: fxDeviceID)
+            if let route {
+                recordStartResult(failure, route: route)
             } else {
                 state = failure
             }
@@ -1373,7 +1363,7 @@ public final class MonitorEngine {
     /// restarts. A stall is handled as a failed start, so the start backoff
     /// and retry apply.
     private func checkForStall() {
-        guard let sourceID = procSourceID else { return }
+        guard let route = procRoute else { return }
         let count = hardware.routeCallbackCount
         guard count == stallLastCount else {
             stallLastCount = count
@@ -1386,10 +1376,9 @@ public final class MonitorEngine {
         let seconds = Int(Double(stallUnchangedChecks) * Self.stallCheckInterval)
         routeStalls += 1
         EventLog.shared.log(category: .route, message: "route stalled: no callbacks for \(seconds) s")
-        let fxDeviceID = procFXDeviceID
         teardownProc(reason: "stalled")
         startFailure = stallFailure
-        recordStartResult(.failed(kAudioHardwareNotRunningError), sourceID: sourceID, fxDeviceID: fxDeviceID)
+        recordStartResult(.failed(kAudioHardwareNotRunningError), route: route)
         stallFailure = startFailure
     }
 
@@ -1481,26 +1470,29 @@ public final class MonitorEngine {
         return fallback.map { Source(device: $0, isSeiren: false) }
     }
 
+    struct RouteIdentity: Equatable {
+        let sourceID: AudioObjectID
+        let sourceUID: String
+        let fxDeviceID: AudioObjectID?
+    }
+
     struct StartFailure: Equatable {
-        var sourceID: AudioObjectID
-        var fxDeviceID: AudioObjectID?
+        var route: RouteIdentity
         var time: TimeInterval
         var result: State
         var consecutiveFailures: Int
 
         /// A successful start clears the previous failure. Idle reconciliation
         /// must retain it so aggregate hotplug events cannot bypass backoff.
-        static func recording(result: State, sourceID: AudioObjectID,
-                              fxDeviceID: AudioObjectID?, now: TimeInterval,
+        static func recording(result: State, route: RouteIdentity, now: TimeInterval,
                               previous: StartFailure? = nil) -> StartFailure? {
             switch result {
             case .failed:
-                let samePair = previous?.sourceID == sourceID && previous?.fxDeviceID == fxDeviceID
-                let count = samePair ? (previous?.consecutiveFailures ?? 0) + 1 : 1
-                return StartFailure(sourceID: sourceID, fxDeviceID: fxDeviceID, time: now,
-                                    result: result, consecutiveFailures: count)
+                let count = previous.flatMap { $0.route == route ? $0.consecutiveFailures : nil } ?? 0
+                return StartFailure(route: route, time: now,
+                                    result: result, consecutiveFailures: count + 1)
             case .permissionDenied:
-                return StartFailure(sourceID: sourceID, fxDeviceID: fxDeviceID, time: now,
+                return StartFailure(route: route, time: now,
                                     result: result, consecutiveFailures: 0)
             default: return nil
             }
@@ -1512,9 +1504,9 @@ public final class MonitorEngine {
         return StartRetryBackoff.delay(consecutiveFailures: consecutiveFailures)
     }
 
-    nonisolated static func shouldRetryStart(sourceID: AudioObjectID, fxDeviceID: AudioObjectID?,
+    nonisolated static func shouldRetryStart(route: RouteIdentity,
                                              failure: StartFailure?, now: TimeInterval) -> Bool {
-        guard let failure, failure.sourceID == sourceID, failure.fxDeviceID == fxDeviceID else { return true }
+        guard let failure, failure.route == route else { return true }
         // Permission denials keep their existing event-driven cooldown, but
         // scheduleStartRetry never schedules a timer for them.
         let delay = startRetryDelay(result: failure.result,
