@@ -192,6 +192,12 @@ public final class LightingSession {
 
     /// Keep the bytes GET_REPORT returned for diagnostics. A matching, non-busy
     /// reply ends the poll. An incomplete, unrelated or busy reply needs another read.
+    ///
+    /// Both ID-stripped and ID-prefixed replies are tolerated (the counterpart
+    /// of the send-side ambiguity). A real reply echoes our transaction id AND
+    /// command class/id, and carries a known status - anything else at a given
+    /// offset is a misparse (the report-ID byte 0x07 read at the wrong offset
+    /// can otherwise masquerade as a status).
     static func parseRead(from buf: [UInt8], length: Int, matching report: RazerReport,
                           framing: Framing) -> (bytes: [UInt8], reply: RazerReport.Reply?) {
         let bytes = Array(buf.prefix(max(0, length)))
