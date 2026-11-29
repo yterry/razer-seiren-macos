@@ -194,16 +194,10 @@ jobs:
           VERSION: ${{ steps.ver.outputs.version }}
         run: |
           set -euo pipefail
-          TAG="v${VERSION}"
-          if [ "${SIGNED}" = "true" ]; then
-            NOTES="Automated build for ${TAG}. Signed with a Developer ID and notarized by Apple - opens with no Gatekeeper warning. Install with \`brew install --cask razer-seiren\` (after \`brew tap yterry/tap\`), update with \`brew update && brew upgrade --cask razer-seiren\`, or grab the zip below. macOS asks for Microphone permission on first launch; the Lighting menu asks for Input Monitoring on first use."
-          else
-            NOTES="Automated build for ${TAG}. Unsigned .app - see the README 'Install' section for the one-time Gatekeeper bypass (or just \`brew install --cask razer-seiren\`, which clears it for you). macOS asks for Microphone permission on first launch (required to monitor, EQ, and denoise your voice)."
-          fi
-          printf '%s\n' "${NOTES}" > dist/release-notes.md
+          scripts/write-release-notes.sh > dist/release-notes.md
           if [ "${GITHUB_EVENT_NAME}" != "push" ]; then
             {
-              echo "## Release notes for ${TAG} (dry run, not published)"
+              echo "## Release notes for v${VERSION} (dry run, not published)"
               echo
               cat dist/release-notes.md
             } >> "$GITHUB_STEP_SUMMARY"

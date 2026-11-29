@@ -8,6 +8,7 @@ build:
 test:
 	bash scripts/test-notarize.sh
 	bash scripts/test-release-checksum.sh
+	bash scripts/test-release-notes.sh
 	bash scripts/test-verify-release.sh
 	bash scripts/test-driver.sh
 	swift test
