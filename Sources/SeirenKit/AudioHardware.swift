@@ -11,6 +11,8 @@ package enum AudioHardwareProperty: Hashable, Sendable {
     case defaultOutput
     /// The nominal sample rate of one device.
     case sampleRate(AudioObjectID)
+    /// The output stream list of one device.
+    case outputStreams(AudioObjectID)
     /// Whether any process is running I/O on one device.
     case isRunningSomewhere(AudioObjectID)
 }
@@ -58,7 +60,8 @@ package protocol AudioHardware: AnyObject {
 
     /// `description` uses the `kAudioAggregateDevice...` keys. Nil on failure.
     func createAggregateDevice(_ description: [String: Any]) -> AudioObjectID?
-    func destroyAggregateDevice(_ aggregate: AudioObjectID)
+    /// The HAL's status. After an error the aggregate may still exist.
+    func destroyAggregateDevice(_ aggregate: AudioObjectID) -> OSStatus
 
     // MARK: IOProcs
 
@@ -148,7 +151,7 @@ package final class CoreAudioHardware: AudioHardware {
         return (status == noErr && aggregate != 0) ? aggregate : nil
     }
 
-    package func destroyAggregateDevice(_ aggregate: AudioObjectID) {
+    package func destroyAggregateDevice(_ aggregate: AudioObjectID) -> OSStatus {
         AudioHardwareDestroyAggregateDevice(aggregate)
     }
 
@@ -190,6 +193,7 @@ package final class CoreAudioHardware: AudioHardware {
                              _ handler: @escaping @MainActor @Sendable () -> Void) -> AudioHardwareListener? {
         let object: AudioObjectID
         let selector: AudioObjectPropertySelector
+        var scope = kAudioObjectPropertyScopeGlobal
         switch property {
         case .devices:
             (object, selector) = (AudioObjectID(kAudioObjectSystemObject), kAudioHardwarePropertyDevices)
@@ -201,12 +205,15 @@ package final class CoreAudioHardware: AudioHardware {
             (object, selector) = (AudioObjectID(kAudioObjectSystemObject), kAudioHardwarePropertyDefaultOutputDevice)
         case .sampleRate(let device):
             (object, selector) = (device, kAudioDevicePropertyNominalSampleRate)
+        case .outputStreams(let device):
+            (object, selector) = (device, kAudioDevicePropertyStreams)
+            scope = kAudioObjectPropertyScopeOutput
         case .isRunningSomewhere(let device):
             (object, selector) = (device, kAudioDevicePropertyDeviceIsRunningSomewhere)
         }
         var address = AudioObjectPropertyAddress(
             mSelector: selector,
-            mScope: kAudioObjectPropertyScopeGlobal,
+            mScope: scope,
             mElement: kAudioObjectPropertyElementMain)
         let block: AudioObjectPropertyListenerBlock = { _, _ in
             Task { @MainActor in handler() }

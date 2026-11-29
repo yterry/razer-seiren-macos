@@ -22,23 +22,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate, MonitorEngineDelegate,
     private let levelMeterItem = AppDelegate.disabledItem("")
     private lazy var levelMeter = LevelMeterView(readPeak: engine.takeBroadcastPeak,
                                                   readClip: engine.takeInputClipped)
+    /// While true, mode and mixer choices are only saved; the engines get
+    /// them when the driver change ends.
     var driverChangeInProgress = false
     /// `SEIREN_DEVICE_MATCH` lets a developer point the app at another input
     /// device (e.g. an input-only USB codec standing in for a jack-less Seiren)
     /// to exercise the menu without the hardware. Not a user setting.
-    let engine = MonitorEngine(
-        deviceNameMatch: ProcessInfo.processInfo.environment["SEIREN_DEVICE_MATCH"] ?? "seiren",
-        microphoneAccess: {
-            switch AVCaptureDevice.authorizationStatus(for: .audio) {
-            case .authorized: return .granted
-            case .denied, .restricted: return .denied
-            case .notDetermined: return .undetermined
-            @unknown default: return .undetermined
-            }
-        })
-    let mixer = MixerEngine()
+    let engine: MonitorEngine
+    let mixer: MixerEngine
     let lighting = LightingController()
-    let settings = Settings()
+    let settings: Settings
+    private let requestMicrophoneAccess: @MainActor (@escaping @MainActor () -> Void) -> Void
     private lazy var updateChecker = UpdateChecker(settings: settings, runningVersion: Self.appVersion)
     var levelSlider: NSSlider?
     var mixerMenu: NSMenu?
@@ -65,6 +59,32 @@ final class AppDelegate: NSObject, NSApplicationDelegate, MonitorEngineDelegate,
     }
 
     // MARK: - Lifecycle
+
+    /// Tests pass engines on fake hardware, their own settings and a
+    /// permission request that never reaches macOS.
+    init(engine: MonitorEngine, mixer: MixerEngine, settings: Settings,
+         requestMicrophoneAccess: @escaping @MainActor (@escaping @MainActor () -> Void) -> Void) {
+        self.engine = engine
+        self.mixer = mixer
+        self.settings = settings
+        self.requestMicrophoneAccess = requestMicrophoneAccess
+        super.init()
+    }
+
+    override convenience init() {
+        let engine = MonitorEngine(
+            deviceNameMatch: ProcessInfo.processInfo.environment["SEIREN_DEVICE_MATCH"] ?? "seiren",
+            microphoneAccess: {
+                switch AVCaptureDevice.authorizationStatus(for: .audio) {
+                case .authorized: return .granted
+                case .denied, .restricted: return .denied
+                case .notDetermined: return .undetermined
+                @unknown default: return .undetermined
+                }
+            })
+        self.init(engine: engine, mixer: MixerEngine(), settings: Settings(),
+                  requestMicrophoneAccess: { AppDelegate.requestMicrophoneAccessThen($0) })
+    }
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         crashReport = Self.unseenCrashReport(in: Self.diagnosticReportsDirectory, settings: settings)
@@ -116,15 +136,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, MonitorEngineDelegate,
         updateChecker.onChange = { [weak self] in self?.rebuildMenu() }
         updateChecker.start()
 
-        // Restore the saved mode (migrating the pre-mode Bool if present). If
-        // monitoring should be on, request mic access first so a previously
-        // granted user keeps working and a fresh user gets the prompt once.
-        let restored = restoredMode()
-        if restored == .off {
-            engine.setMode(.off)
-        } else {
-            Self.requestMicrophoneAccessThen { [weak self] in self?.engine.setMode(restored) }
-        }
+        // Restore the saved mode (migrating the pre-mode Bool if present).
+        applySavedMode()
 
         // A new install starts in Off with a dimmed icon and no window, so say
         // where the app is and offer the recommended mode, once.
@@ -137,11 +150,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, MonitorEngineDelegate,
     func applicationWillTerminate(_ notification: Notification) {
         mixer.shutdown()
         engine.shutdown()
-    }
-
-    private func restoredMode() -> MonitorEngine.Mode {
-        // Settings.migrate() already upgraded the pre-mode Bool to a mode string.
-        settings.mode
     }
 
     // MARK: - MonitorEngineDelegate
@@ -376,7 +384,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, MonitorEngineDelegate,
     private func modeItem(_ title: String, _ mode: MonitorEngine.Mode) -> NSMenuItem {
         let item = NSMenuItem(title: title, action: #selector(selectMode(_:)), keyEquivalent: "")
         item.target = self
-        item.state = (engine.mode == mode) ? .on : .off
+        item.state = (settings.mode == mode) ? .on : .off
         item.representedObject = mode.rawValue
         return item
     }
@@ -464,16 +472,23 @@ final class AppDelegate: NSObject, NSApplicationDelegate, MonitorEngineDelegate,
         applyMode(mode)
     }
 
-    private func applyMode(_ mode: MonitorEngine.Mode) {
+    func applyMode(_ mode: MonitorEngine.Mode) {
         settings.mode = mode
-        if mode == .off {
+        applySavedMode()
+    }
+
+    /// Hands the saved mode to the engine, which stays off while a driver
+    /// change is under way. A permission answer can arrive after a later
+    /// choice or during a driver change, so both are read when it does.
+    func applySavedMode() {
+        if settings.mode == .off || driverChangeInProgress {
             engine.setMode(.off)
             rebuildMenu()
         } else {
             // Both always/auto read the mic → ensure permission, then apply.
-            Self.requestMicrophoneAccessThen { [weak self] in
+            requestMicrophoneAccess { [weak self] in
                 guard let self else { return }
-                self.engine.setMode(mode)
+                self.engine.setMode(self.driverChangeInProgress ? .off : self.settings.mode)
                 self.rebuildMenu()
             }
         }

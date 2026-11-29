@@ -99,8 +99,8 @@ extension AppDelegate {
     }
 
     /// Runs the driver change named by the clicked item. Ignored while an
-    /// earlier change is still waiting for coreaudiod, so a second click can't
-    /// save the paused mode as the one to restore.
+    /// earlier change is still waiting for coreaudiod, so the first one to
+    /// finish can't end the pause while the second restart is under way.
     @objc private func changeDriver(_ sender: NSMenuItem) {
         guard !driverChangeInProgress, let action = sender.representedObject as? DriverAction,
               Self.runAlert(Self.driverConfirmationAlert(action)) == .alertFirstButtonReturn else { return }
@@ -148,10 +148,9 @@ extension AppDelegate {
     }
 
     /// Stops the engine and mixer while coreaudiod restarts; the returned
-    /// closure restores the mode and mixer the user had.
-    private func pauseAudioForRestart() -> @MainActor () -> Void {
-        let mode = engine.mode
-        let mixing = mixer.isEnabled
+    /// closure applies the saved mode and mixer choice, which include any made
+    /// during the wait.
+    func pauseAudioForRestart() -> @MainActor () -> Void {
         driverChangeInProgress = true
         engine.setMode(.off)
         mixer.setEnabled(false)
@@ -159,10 +158,8 @@ extension AppDelegate {
         return { [weak self] in
             guard let self else { return }
             self.driverChangeInProgress = false
-            self.engine.setMode(mode)
-            self.mixer.setEnabled(mixing)
-            self.engine.includeStreamMixInTriggers = self.mixer.isEnabled
-            self.rebuildMenu()
+            self.applySavedMixer()
+            self.applySavedMode()
         }
     }
 }

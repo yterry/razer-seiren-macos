@@ -63,7 +63,8 @@ package protocol MixerHardware: AnyObject {
     /// `description` uses the `kAudioAggregateDevice...` keys. Returns the
     /// HAL's status, which the mixer reports when the start fails.
     func createAggregate(_ description: [String: Any]) -> (status: OSStatus, id: AudioObjectID)
-    func destroyAggregateDevice(_ aggregate: AudioObjectID)
+    /// The HAL's status. After an error the aggregate may still exist.
+    func destroyAggregateDevice(_ aggregate: AudioObjectID) -> OSStatus
 
     // MARK: IOProcs
 

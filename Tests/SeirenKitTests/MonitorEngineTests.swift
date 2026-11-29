@@ -9,7 +9,8 @@ import SeirenDSP
 @MainActor
 final class MonitorEngineTests: XCTestCase {
     private let clock = FakeClock()
-    private let route = MonitorEngine.RouteIdentity(sourceID: 1, sourceUID: "seiren", fxDeviceID: 10)
+    private let route = MonitorEngine.RouteIdentity(sourceID: 1, sourceUID: "seiren",
+                                                    sourceOutputStreams: 1, fxDeviceID: 10)
 
     private func makeEngine(microphoneAccess: (@MainActor () -> MonitorEngine.MicrophoneAccess)? = nil)
         -> MonitorEngine {
@@ -276,7 +277,8 @@ final class MonitorEngineTests: XCTestCase {
                 (2, 10, 100, true), (1, 11, 100, true), (1, nil, 100, true),
             ]
             for (source, fx, now, expected) in cases {
-                let candidate = MonitorEngine.RouteIdentity(sourceID: source, sourceUID: route.sourceUID, fxDeviceID: fx)
+                let candidate = MonitorEngine.RouteIdentity(sourceID: source, sourceUID: route.sourceUID,
+                                                            sourceOutputStreams: 1, fxDeviceID: fx)
                 XCTAssertEqual(MonitorEngine.shouldRetryStart(route: candidate,
                                                                failure: failure, now: now), expected)
             }
@@ -286,7 +288,8 @@ final class MonitorEngineTests: XCTestCase {
                                                       failure: denied, now: 104.999))
         XCTAssertTrue(MonitorEngine.shouldRetryStart(route: route,
                                                      failure: denied, now: 105))
-        let moved = MonitorEngine.RouteIdentity(sourceID: 2, sourceUID: route.sourceUID, fxDeviceID: 10)
+        let moved = MonitorEngine.RouteIdentity(sourceID: 2, sourceUID: route.sourceUID,
+                                                sourceOutputStreams: 1, fxDeviceID: 10)
         XCTAssertTrue(MonitorEngine.shouldRetryStart(route: moved,
                                                      failure: denied, now: 100))
         let cleared = MonitorEngine.StartFailure.recording(result: .running, route: route,
@@ -294,7 +297,8 @@ final class MonitorEngineTests: XCTestCase {
         XCTAssertNil(cleared)
         XCTAssertTrue(MonitorEngine.shouldRetryStart(route: route,
                                                      failure: cleared, now: 101))
-        let direct = MonitorEngine.RouteIdentity(sourceID: 1, sourceUID: route.sourceUID, fxDeviceID: nil)
+        let direct = MonitorEngine.RouteIdentity(sourceID: 1, sourceUID: route.sourceUID,
+                                                 sourceOutputStreams: 1, fxDeviceID: nil)
         let directFailure = MonitorEngine.StartFailure.recording(result: .failed(-1), route: direct, now: 100)
         XCTAssertFalse(MonitorEngine.shouldRetryStart(route: direct,
                                                       failure: directFailure, now: 104))
@@ -309,10 +313,11 @@ final class MonitorEngineTests: XCTestCase {
         XCTAssertEqual(first?.consecutiveFailures, 1)
         XCTAssertEqual(repeated?.consecutiveFailures, 2)
         let otherRoutes: [MonitorEngine.RouteIdentity] = [
-            .init(sourceID: 2, sourceUID: route.sourceUID, fxDeviceID: 10),
-            .init(sourceID: 1, sourceUID: "replacement", fxDeviceID: 10),
-            .init(sourceID: 1, sourceUID: route.sourceUID, fxDeviceID: 11),
-            .init(sourceID: 1, sourceUID: route.sourceUID, fxDeviceID: nil),
+            .init(sourceID: 2, sourceUID: route.sourceUID, sourceOutputStreams: 1, fxDeviceID: 10),
+            .init(sourceID: 1, sourceUID: "replacement", sourceOutputStreams: 1, fxDeviceID: 10),
+            .init(sourceID: 1, sourceUID: route.sourceUID, sourceOutputStreams: 0, fxDeviceID: 10),
+            .init(sourceID: 1, sourceUID: route.sourceUID, sourceOutputStreams: 1, fxDeviceID: 11),
+            .init(sourceID: 1, sourceUID: route.sourceUID, sourceOutputStreams: 1, fxDeviceID: nil),
         ]
         for otherRoute in otherRoutes {
             let changed = MonitorEngine.StartFailure.recording(result: .failed(-1), route: otherRoute,

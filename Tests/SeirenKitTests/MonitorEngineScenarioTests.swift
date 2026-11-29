@@ -1,5 +1,6 @@
 import XCTest
 import CoreAudio
+import SeirenDSP
 @testable import SeirenKit
 
 /// The plug, unplug, sleep, wake and driver-restart sequences users hit,
@@ -1477,7 +1478,139 @@ final class MonitorEngineScenarioTests: XCTestCase {
         assertShutdownLeavesNothing(engine, hardware)
     }
 
+    func testHeadsetLosingAndRegainingItsOutputKeepsTheBroadcastOnSeirenFX() throws {
+        let hardware = FakeAudioHardware(devices: [headset, fx, fxFeeder], clock: clock)
+        hardware.defaultInputID = headset.id
+        hardware.recorders = [recorder(on: fx.id)]
+        let engine = makeEngine(on: hardware)
+        engine.setMode(.auto)
+        XCTAssertEqual(engine.state, .running)
+        seiren_dsp_publish(nil, 0)   // no EQ left over from another test
+        // The headset's own output stays silent; Seiren FX gets the voice.
+        XCTAssertEqual(try renderRoute(hardware), [[0], [0.5]])
+
+        // The output goes and comes back under the same IDs and rate. The HAL
+        // updates the running aggregate's layout, then reports the change.
+        for (outputs, expected) in [(0, [[Float(0.5)]]), (1, [[0], [0.5]])] {
+            let aggregate = try XCTUnwrap(hardware.aggregates.first)
+            for index in hardware.devices.indices where [headset.id, aggregate].contains(hardware.devices[index].id) {
+                hardware.devices[index].outputStreams = outputs + (hardware.devices[index].id == aggregate ? 1 : 0)
+            }
+            hardware.fireOutputStreamsChanged(on: headset.id)
+
+            XCTAssertEqual(engine.state, .running)
+            XCTAssertTrue(engine.isRoutingThroughFX)
+            XCTAssertEqual(try renderRoute(hardware), expected, "\(outputs) headset outputs")
+        }
+
+        assertShutdownLeavesNothing(engine, hardware)
+    }
+
+    func testAggregateThatSurvivesItsDestructionDoesNotBlockTheNextRoute() throws {
+        let hardware = FakeAudioHardware(devices: [mini, fx, fxFeeder], clock: clock)
+        let engine = makeEngine(on: hardware)
+        engine.setMode(.always)
+        let first = try XCTUnwrap(hardware.aggregates.first)
+
+        hardware.aggregateDestroyResults = [kAudioHardwareUnspecifiedError]
+        engine.setMode(.off)
+        XCTAssertEqual(hardware.aggregates, [first])
+        engine.setMode(.always)
+
+        XCTAssertEqual(engine.state, .running)
+        let second = try XCTUnwrap(hardware.aggregates.first)
+        XCTAssertEqual(hardware.aggregates, [second])
+        XCTAssertNotEqual(second, first)
+        XCTAssertEqual(hardware.runningIOProcs, [IOProc(kind: .route, device: second)])
+        engine.shutdown()
+        XCTAssertTrue(hardware.aggregates.isEmpty)
+    }
+
+    func testAggregateThatKeepsSurvivingIsDestroyedByALaterRetry() throws {
+        let hardware = FakeAudioHardware(devices: [mini, fx, fxFeeder], clock: clock)
+        let engine = makeEngine(on: hardware)
+        engine.setMode(.always)
+        let first = try XCTUnwrap(hardware.aggregates.first)
+
+        hardware.aggregateDestroyResults = Array(repeating: kAudioHardwareUnspecifiedError, count: 2)
+        engine.setMode(.off)
+        engine.setMode(.always)
+        XCTAssertEqual(engine.state, .failed(kAudioHardwareUnspecifiedError))
+        XCTAssertEqual(hardware.aggregates, [first])
+
+        clock.advance(by: 5)
+
+        XCTAssertEqual(engine.state, .running)
+        let second = try XCTUnwrap(hardware.aggregates.first)
+        XCTAssertEqual(hardware.aggregates, [second])
+        XCTAssertEqual(hardware.runningIOProcs, [IOProc(kind: .route, device: second)])
+        engine.shutdown()
+        XCTAssertTrue(hardware.aggregates.isEmpty)
+    }
+
+    func testShutdownDestroysAnAggregateLeftBehind() {
+        let hardware = FakeAudioHardware(devices: [mini, fx, fxFeeder], clock: clock)
+        let engine = makeEngine(on: hardware)
+        engine.setMode(.always)
+        hardware.aggregateDestroyResults = [kAudioHardwareUnspecifiedError]
+        engine.setMode(.off)
+
+        engine.shutdown()
+
+        XCTAssertTrue(hardware.aggregates.isEmpty)
+    }
+
+    func testAnAggregateIDThatIsGoneOrReusedIsNotDestroyedAgain() throws {
+        // A coreaudiod restart removes the aggregate, and may give its ID away.
+        for reused in [false, true] {
+            let hardware = FakeAudioHardware(devices: [mini, fx, fxFeeder], clock: clock)
+            let engine = makeEngine(on: hardware)
+            engine.setMode(.always)
+            let first = try XCTUnwrap(hardware.aggregates.first)
+            hardware.aggregateDestroyResults = [kAudioHardwareBadObjectError]
+            engine.setMode(.off)
+            hardware.devices.removeAll { $0.id == first }
+            if reused { hardware.devices.append(Device(id: first, uid: "another-device", name: "Speakers")) }
+            let mark = hardware.calls.count
+
+            engine.setMode(.always)
+
+            XCTAssertEqual(engine.state, .running, "reused: \(reused)")
+            engine.shutdown()
+            XCTAssertFalse(hardware.calls[mark...].contains(.destroyAggregate(first)), "reused: \(reused)")
+        }
+    }
+
     // MARK: Helpers
+
+    /// Runs the route IOProc on one buffer of 0.5, with one output buffer per
+    /// stream of the running aggregate, and returns what it wrote to each.
+    private func renderRoute(_ hardware: FakeAudioHardware) throws -> [[Float]] {
+        let aggregate = try XCTUnwrap(hardware.aggregates.first)
+        let count = hardware.streamCount(aggregate, scope: kAudioObjectPropertyScopeOutput)
+        var source: [Float] = [0.5]
+        var written = [UnsafeMutablePointer<Float>]()
+        let input = AudioBufferList.allocate(maximumBuffers: 1)
+        let output = AudioBufferList.allocate(maximumBuffers: count)
+        defer {
+            written.forEach { $0.deallocate() }
+            free(input.unsafeMutablePointer)
+            free(output.unsafeMutablePointer)
+        }
+        let size = UInt32(MemoryLayout<Float>.size)
+        return source.withUnsafeMutableBufferPointer { samples in
+            input[0] = AudioBuffer(mNumberChannels: 1, mDataByteSize: size, mData: samples.baseAddress)
+            for index in 0..<count {
+                written.append(.allocate(capacity: 1))
+                written[index].initialize(to: -1)
+                output[index] = AudioBuffer(mNumberChannels: 1, mDataByteSize: size, mData: written[index])
+            }
+            var time = AudioTimeStamp()
+            XCTAssertEqual(routeIOProc(0, &time, input.unsafePointer, &time,
+                                       output.unsafeMutablePointer, &time, nil), noErr)
+            return written.map { [$0.pointee] }
+        }
+    }
 
     private func assertLoggedIOProcFailure(_ status: OSStatus, category: EventLog.Category, since marker: String,
                                            file: StaticString = #filePath, line: UInt = #line) {

@@ -534,6 +534,9 @@ public final class MonitorEngine {
     private var procID: AudioDeviceIOProcID?      // live IOProc, if running
     private var procDeviceID: AudioObjectID?      // device the IOProc is attached to (Seiren or aggregate)
     private var aggregateID: AudioObjectID?       // private aggregate, when routing through SeirenFX
+    /// An aggregate of ours that the HAL failed to destroy. It still holds
+    /// `aggregateUID`, so it is destroyed again before another is created.
+    private var undestroyedAggregateID: AudioObjectID?
     private var liveSampleRate: Double = 0        // rate of the device the proc runs on (diagnostics)
     private var autoTimer: (any EngineTimer)?
     private(set) var startFailure: StartFailure?
@@ -577,6 +580,9 @@ public final class MonitorEngine {
     /// Devices as of the last hotplug event, to name the ones that left.
     private var knownDevices: [DiagnosticsSnapshot.Device] = []
     private var sampleRateListener: AudioHardwareListener?
+    /// Watches the selected source: a change in its output streams moves
+    /// Seiren FX to another of the aggregate's buffers.
+    private var sourceOutputListener: (device: AudioObjectID, listener: AudioHardwareListener)?
     private var recorderListeners: [AudioObjectID: AudioHardwareListener] = [:]
 
     /// - Parameters:
@@ -634,7 +640,9 @@ public final class MonitorEngine {
         isShutdown = true
         stopAutoTimer()
         teardownProc(reason: "shutdown")
+        destroyUndestroyedAggregate()
         stopStandby(reason: "shutdown")
+        updateSourceOutputListener(device: nil)
         selectedSource = nil
         if let listener = devicesListener {
             hardware.removeListener(listener)
@@ -738,6 +746,7 @@ public final class MonitorEngine {
             source = preferredSource(from: liveInputs)
         }
         selectedSource = source
+        updateSourceOutputListener(device: source?.device.id)
         activeSource = mode == .off ? nil : source.map {
             InputDevice(uid: $0.device.uid, name: $0.device.name, isSeiren: $0.isSeiren)
         }
@@ -777,7 +786,11 @@ public final class MonitorEngine {
         } else {
             lastRecorderPresence = nil
         }
-        let route = source.map { RouteIdentity(sourceID: $0.device.id, sourceUID: $0.device.uid, fxDeviceID: fxOutput) }
+        let route = source.map {
+            RouteIdentity(sourceID: $0.device.id, sourceUID: $0.device.uid,
+                          sourceOutputStreams: hardware.streamCount($0.device.id, scope: kAudioObjectPropertyScopeOutput),
+                          fxDeviceID: fxOutput)
+        }
         let routeMatches = procID != nil && procRoute == route
             && procDeviceID.map(hardware.isAlive) == true
         let debounced = Self.debouncedRunDecision(
@@ -949,7 +962,7 @@ public final class MonitorEngine {
         teardownProc(reason: "route identity changed or device gone")
         procRoute = route
         let previousFailure = startFailure
-        let fxFailure = startProc(on: route.sourceID)
+        let fxFailure = startProc(on: route)
         if state == .running, let fxFailure {
             recordFXRouteFailure(fxFailure, route: route)
         } else if startFailure == previousFailure {
@@ -995,6 +1008,7 @@ public final class MonitorEngine {
     /// destroys what it created. A retry passes `logsFailure: false`, because
     /// `fxRouteFailure` logs a repeated failure once.
     private func startFXRoute(source: AudioObjectID, fx: AudioObjectID, logsFailure: Bool) -> FXRouteStart {
+        destroyUndestroyedAggregate()
         let aggregateStart = mach_absolute_time()
         let aggregate = createAggregate(source: source, fx: fx)
         let aggregateMS = Self.elapsedMilliseconds(since: aggregateStart)
@@ -1014,7 +1028,7 @@ public final class MonitorEngine {
                 EventLog.shared.log(category: .route, message: "start failed: create IOProc status=\(status) " +
                     "createAggregate=\(aggregateMS) ms")
             }
-            hardware.destroyAggregateDevice(agg)
+            destroyAggregate(agg)
             return .failed(status)
         }
         let startTime = mach_absolute_time()
@@ -1026,7 +1040,7 @@ public final class MonitorEngine {
                 EventLog.shared.log(category: .route, message: "start failed: createAggregate=\(aggregateMS) ms " +
                     "AudioDeviceStart=\(startMS) ms status=\(started)")
             }
-            hardware.destroyAggregateDevice(agg)
+            destroyAggregate(agg)
             return isProbablyPermissionError(started) ? .permissionDenied(started) : .failed(started)
         }
         return .started(FXRoute(aggregate: agg, proc: pid, aggregateMS: aggregateMS,
@@ -1048,10 +1062,11 @@ public final class MonitorEngine {
     /// can fall back to direct monitoring if FX is missing or fails to start.
     /// Returns the status of the failed Seiren FX start when direct monitoring
     /// started in its place.
-    private func startProc(on source: AudioObjectID) -> OSStatus? {
+    private func startProc(on route: RouteIdentity) -> OSStatus? {
         Self.ensureScratch()
         resetDiagnostics()
-        let outputStreams = hardware.streamCount(source, scope: kAudioObjectPropertyScopeOutput)
+        let source = route.sourceID
+        let outputStreams = route.sourceOutputStreams
         gMonitorEnabled = selectedSource?.isSeiren == true && outputStreams > 0
         // One output buffer per source output stream leads the aggregate's
         // output list; a jack-less mic contributes none, so SeirenFX is first.
@@ -1059,7 +1074,7 @@ public final class MonitorEngine {
 
         // --- Creator path: route through SeirenFX -----------------------------
         var fxFailure: OSStatus?   // why the FX route didn't come up, if it didn't
-        if let fx = procRoute?.fxDeviceID {
+        if let fx = route.fxDeviceID {
             switch startFXRoute(source: source, fx: fx, logsFailure: true) {
             case .started(let route):
                 adoptFXRoute(route)
@@ -1185,7 +1200,7 @@ public final class MonitorEngine {
         procDeviceID = nil
         procRoute = nil
         if let agg = aggregateID {
-            hardware.destroyAggregateDevice(agg)
+            destroyAggregate(agg)
             aggregateID = nil
         }
         isRoutingThroughFX = false
@@ -1313,6 +1328,18 @@ public final class MonitorEngine {
                 self?.pollAuto()
             }
         }
+    }
+
+    private func updateSourceOutputListener(device: AudioObjectID?) {
+        guard sourceOutputListener?.device != device else { return }
+        if let old = sourceOutputListener {
+            hardware.removeListener(old.listener)
+            sourceOutputListener = nil
+        }
+        guard let device, let listener = hardware.addListener(for: .outputStreams(device), { [weak self] in
+            self?.reconcile()
+        }) else { return }
+        sourceOutputListener = (device, listener)
     }
 
     // MARK: - Failed-start retry timer
@@ -1481,6 +1508,8 @@ public final class MonitorEngine {
     struct RouteIdentity: Equatable {
         let sourceID: AudioObjectID
         let sourceUID: String
+        /// The aggregate's output buffers before Seiren FX's own.
+        let sourceOutputStreams: Int
         let fxDeviceID: AudioObjectID?
     }
 
@@ -1595,6 +1624,32 @@ public final class MonitorEngine {
             ],
         ]
         return hardware.createAggregateDevice(desc)
+    }
+
+    /// Destroys one of this engine's aggregates and remembers it if the HAL
+    /// keeps it. An ID that no longer has our UID is gone, or names another
+    /// device.
+    private func destroyAggregate(_ aggregate: AudioObjectID) {
+        let status = hardware.destroyAggregateDevice(aggregate)
+        let remains = status != noErr && hardware.deviceUID(aggregate) == Self.aggregateUID
+        if remains && undestroyedAggregateID != aggregate {
+            EventLog.shared.log(category: .route, message: "destroyAggregate failed status=\(status)")
+        }
+        if remains {
+            undestroyedAggregateID = aggregate
+        } else if undestroyedAggregateID == aggregate {
+            undestroyedAggregateID = nil
+        }
+    }
+
+    private func destroyUndestroyedAggregate() {
+        guard let aggregate = undestroyedAggregateID else { return }
+        // The ID may have gone to another device since the failed attempt.
+        guard hardware.deviceUID(aggregate) == Self.aggregateUID else {
+            undestroyedAggregateID = nil
+            return
+        }
+        destroyAggregate(aggregate)
     }
 
     /// Zero the RT counters so `routeDiagnostics` describes the route that is

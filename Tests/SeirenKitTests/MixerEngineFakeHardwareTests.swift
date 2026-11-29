@@ -36,7 +36,8 @@ final class MixerEngineFakeHardwareTests: XCTestCase {
     /// recording Stream Mix yet.
     private func makeIdleMixer() -> (FakeMixerHardware, MixerEngine) {
         let hardware = FakeMixerHardware(devices: [fx, streamMix, streamMixFeeder],
-                                         processes: [ownProcess, obs, spotify], ownProcess: ownProcess.id)
+                                         processes: [ownProcess, obs, spotify], ownProcess: ownProcess.id,
+                                         clock: clock)
         let mixer = MixerEngine(hardware: hardware, clock: clock)
         mixer.addApp(bundleID: "com.spotify.client", name: "Spotify")
         mixer.setEnabled(true)
@@ -105,7 +106,7 @@ final class MixerEngineFakeHardwareTests: XCTestCase {
     }
 
     func testFXWithoutStreamMixNeedsADriverUpdate() {
-        let hardware = FakeMixerHardware(processes: [ownProcess], ownProcess: ownProcess.id)
+        let hardware = FakeMixerHardware(processes: [ownProcess], ownProcess: ownProcess.id, clock: clock)
         let mixer = MixerEngine(hardware: hardware, clock: clock)
         defer { mixer.shutdown() }
         mixer.setEnabled(true)
@@ -122,7 +123,8 @@ final class MixerEngineFakeHardwareTests: XCTestCase {
 
     func testStreamMixMicrophoneArrivesAfterItsFeederAndDisappearsWhileRecording() {
         let hardware = FakeMixerHardware(devices: [fx, streamMixFeeder],
-                                         processes: [ownProcess, obs], ownProcess: ownProcess.id)
+                                         processes: [ownProcess, obs], ownProcess: ownProcess.id,
+                                         clock: clock)
         let mixer = MixerEngine(hardware: hardware, clock: clock)
         defer { mixer.shutdown() }
         XCTAssertEqual(mixer.availability, .needsDriverUpdate)
@@ -152,7 +154,8 @@ final class MixerEngineFakeHardwareTests: XCTestCase {
 
     func testInputOnlyStreamMixNeedsItsFeederWhileRecording() {
         let hardware = FakeMixerHardware(devices: [fx, streamMix],
-                                         processes: [ownProcess, obs], ownProcess: ownProcess.id)
+                                         processes: [ownProcess, obs], ownProcess: ownProcess.id,
+                                         clock: clock)
         let mixer = MixerEngine(hardware: hardware, clock: clock)
         defer { mixer.shutdown() }
         mixer.setEnabled(true)
@@ -176,7 +179,8 @@ final class MixerEngineFakeHardwareTests: XCTestCase {
         var duplex = streamMix
         duplex.outputStreams = 1
         let hardware = FakeMixerHardware(devices: [fx, duplex],
-                                         processes: [ownProcess, obs], ownProcess: ownProcess.id)
+                                         processes: [ownProcess, obs], ownProcess: ownProcess.id,
+                                         clock: clock)
         let mixer = MixerEngine(hardware: hardware, clock: clock)
         defer { mixer.shutdown() }
         XCTAssertEqual(mixer.availability, .idle)
@@ -446,6 +450,169 @@ final class MixerEngineFakeHardwareTests: XCTestCase {
         XCTAssertEqual(mixer.state, .running)
         XCTAssertEqual(aggregatesCreated(hardware, since: mark), 1)
         XCTAssertEqual(hardware.aggregates.count, 1)
+        assertShutdownLeavesNothing(mixer, hardware)
+    }
+
+    // MARK: A process object given to another process
+
+    func testReplacementProcessWithTheSameObjectIDLeavesTheOldAppsChannel() {
+        let (hardware, mixer) = makeIdleMixer()
+        mixer.setMuted(true, for: .app(bundleID: "com.spotify.client"))
+        startRecording(obs, on: hardware)
+        let desktop = MixerTap(processes: .allExcept([ownProcess.id, obs.id]), name: "Seiren Mixer: Desktop audio")
+
+        // Spotify quits and a game takes its object ID before the next look.
+        hardware.processes[2] = Process(id: spotify.id, pid: 1500, bundleID: "com.example.game")
+        hardware.fireProcessListChanged()
+        clock.advance(by: 1.5)
+
+        XCTAssertEqual(hardware.taps, [desktop])
+        XCTAssertEqual(mixer.state, .running)
+        assertShutdownLeavesNothing(mixer, hardware)
+    }
+
+    func testReplacementProcessWithTheSameObjectIDGetsItsOwnChannel() {
+        let (hardware, mixer) = makeIdleMixer()
+        mixer.addApp(bundleID: "com.hnc.Discord", name: "Discord")
+        startRecording(obs, on: hardware)
+
+        hardware.processes[2] = Process(id: spotify.id, pid: discord.pid, bundleID: "com.hnc.Discord")
+        hardware.fireProcessListChanged()
+        clock.advance(by: 1.5)
+
+        XCTAssertEqual(hardware.taps, [
+            MixerTap(processes: .allExcept([ownProcess.id, obs.id, spotify.id]), name: "Seiren Mixer: Desktop audio"),
+            MixerTap(processes: .only([spotify.id]), name: "Seiren Mixer: Discord"),
+        ])
+        assertShutdownLeavesNothing(mixer, hardware)
+    }
+
+    func testUnchangedProcessesKeepTheRunningRoute() {
+        let (hardware, mixer) = makeIdleMixer()
+        startRecording(obs, on: hardware)
+        let mark = hardware.calls.count
+
+        hardware.fireProcessListChanged()
+        clock.advance(by: 60)
+
+        XCTAssertEqual(mixer.state, .running)
+        XCTAssertEqual(Array(hardware.calls[mark...]), [], "calls while callbacks keep coming")
+        assertShutdownLeavesNothing(mixer, hardware)
+    }
+
+    // MARK: A route the HAL stops calling
+
+    func testFrozenCallbacksReleaseTheRouteAndStartAnotherAfterFiveSeconds() throws {
+        let (hardware, mixer) = makeIdleMixer()
+        startRecording(obs, on: hardware)
+        let first = try XCTUnwrap(hardware.aggregates.first)
+        clock.advance(by: 10)
+
+        hardware.callbacksFrozen = true
+        clock.advance(by: 5)
+        XCTAssertEqual(mixer.state, .running, "a pause under 6 s is not a stall")
+        clock.advance(by: 4)
+
+        XCTAssertEqual(mixer.state, .failed(kAudioHardwareNotRunningError))
+        XCTAssertTrue(hardware.aggregates.isEmpty)
+        XCTAssertTrue(hardware.ioProcs.isEmpty)
+        XCTAssertTrue(hardware.taps.isEmpty)
+
+        hardware.callbacksFrozen = false
+        clock.advance(by: 6)
+
+        XCTAssertEqual(mixer.state, .running)
+        XCTAssertNotEqual(try XCTUnwrap(hardware.aggregates.first), first)
+        XCTAssertEqual(hardware.runningIOProcs, hardware.aggregates)
+        assertShutdownLeavesNothing(mixer, hardware)
+    }
+
+    func testCallbacksThatResumeWithinSixSecondsKeepTheRoute() {
+        let (hardware, mixer) = makeIdleMixer()
+        startRecording(obs, on: hardware)
+        clock.advance(by: 10)
+        let mark = hardware.calls.count
+
+        for _ in 0..<3 {
+            hardware.callbacksFrozen = true
+            clock.advance(by: 4.5)
+            hardware.callbacksFrozen = false
+            clock.advance(by: 3)
+        }
+
+        XCTAssertEqual(mixer.state, .running)
+        XCTAssertEqual(Array(hardware.calls[mark...]), [])
+        assertShutdownLeavesNothing(mixer, hardware)
+    }
+
+    func testRepeatedStallsBackOffUntilCallbacksAreSeenAgain() throws {
+        let (hardware, mixer) = makeIdleMixer()
+        startRecording(obs, on: hardware)
+        hardware.callbacksFrozen = true   // the new routes are never called either
+
+        // Each gap is the 6 s stall wait plus the retry delay, give or take
+        // the heartbeats that notice each.
+        var times = [clock.uptime]
+        times += attemptTimes(4, on: hardware)
+        let gaps = zip(times.dropFirst(), times).map { $0 - $1 }
+        for (delay, gap) in zip([5.0, 10, 20, 60], gaps) {
+            XCTAssertGreaterThanOrEqual(gap, 6 + delay, "after a \(delay) s delay")
+            XCTAssertLessThan(gap, 6 + delay + 4.5, "after a \(delay) s delay")
+        }
+
+        // Callbacks are seen, so the next stall waits 5 s again.
+        hardware.callbacksFrozen = false
+        clock.advance(by: 10)
+        XCTAssertEqual(mixer.state, .running)
+        hardware.callbacksFrozen = true
+        let frozen = clock.uptime
+        let next = attemptTimes(1, on: hardware)
+        XCTAssertLessThan(try XCTUnwrap(next.first) - frozen, 6 + 5 + 4.5)
+        assertShutdownLeavesNothing(mixer, hardware)
+    }
+
+    func testTurningTheMixerOffDuringAStallStartsNothing() {
+        for stalled in [false, true] {
+            let (hardware, mixer) = makeIdleMixer()
+            startRecording(obs, on: hardware)
+            hardware.callbacksFrozen = true
+            clock.advance(by: stalled ? 9 : 3)
+            XCTAssertEqual(mixer.state == .running, !stalled)
+            mixer.setEnabled(false)
+            let mark = hardware.calls.count
+
+            clock.advance(by: 60)
+
+            XCTAssertEqual(mixer.state, .off)
+            XCTAssertEqual(Array(hardware.calls[mark...]), [])
+            assertShutdownLeavesNothing(mixer, hardware)
+        }
+    }
+
+    // MARK: An aggregate the HAL fails to destroy
+
+    func testAggregateThatSurvivesItsDestructionDoesNotBlockTheNextStart() throws {
+        let (hardware, mixer) = makeIdleMixer()
+        startRecording(obs, on: hardware)
+        let first = try XCTUnwrap(hardware.aggregates.first)
+
+        hardware.aggregateDestroyResults = [kAudioHardwareUnspecifiedError]
+        stopRecording(obs, on: hardware)
+        XCTAssertEqual(hardware.aggregates, [first])
+        startRecording(obs, on: hardware)
+
+        XCTAssertEqual(mixer.state, .running)
+        XCTAssertEqual(hardware.aggregates.count, 1)
+        XCTAssertNotEqual(hardware.aggregates.first, first)
+        assertShutdownLeavesNothing(mixer, hardware)
+    }
+
+    func testShutdownDestroysAnAggregateLeftBehind() {
+        let (hardware, mixer) = makeIdleMixer()
+        startRecording(obs, on: hardware)
+        hardware.aggregateDestroyResults = [kAudioHardwareUnspecifiedError]
+        stopRecording(obs, on: hardware)
+
         assertShutdownLeavesNothing(mixer, hardware)
     }
 

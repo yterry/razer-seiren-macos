@@ -59,6 +59,9 @@ final class FakeAudioHardware: AudioHardware {
     var nextCreationWithoutID: OSStatus?
     /// Results for the next IOProc starts, in order. Once it is empty, starts succeed.
     var startResults: [OSStatus] = []
+    /// Results for the next aggregate destructions, in order; an error leaves
+    /// the aggregate in place. Once it is empty, they succeed.
+    var aggregateDestroyResults: [OSStatus] = []
     /// While true, `routeCallbackCount` stays put, as for a route the HAL
     /// has stopped calling.
     var routeCallbacksFrozen = false
@@ -90,6 +93,7 @@ final class FakeAudioHardware: AudioHardware {
     func fireDefaultInputChanged() { fire(.defaultInput) }
     func fireDefaultOutputChanged() { fire(.defaultOutput) }
     func fireSampleRateChanged(on device: AudioObjectID) { fire(.sampleRate(device)) }
+    func fireOutputStreamsChanged(on device: AudioObjectID) { fire(.outputStreams(device)) }
     func fireRunningStateChanged(on device: AudioObjectID) { fire(.isRunningSomewhere(device)) }
 
     /// Delivers this event and every event queued before it or caused by it.
@@ -204,12 +208,16 @@ final class FakeAudioHardware: AudioHardware {
 
     /// An aggregate that is already gone, as after a coreaudiod restart,
     /// changes no device list and so queues no event.
-    func destroyAggregateDevice(_ aggregate: AudioObjectID) {
+    func destroyAggregateDevice(_ aggregate: AudioObjectID) -> OSStatus {
+        calls.append(.destroyAggregate(aggregate))
+        let status = aggregateDestroyResults.isEmpty ? noErr : aggregateDestroyResults.removeFirst()
+        guard status == noErr else { return status }
         let wasListed = devices.contains { $0.id == aggregate }
         devices.removeAll { $0.id == aggregate }
         aggregates.remove(aggregate)
-        calls.append(.destroyAggregate(aggregate))
-        if wasListed { queue(.devices) }
+        guard wasListed else { return kAudioHardwareBadObjectError }
+        queue(.devices)
+        return noErr
     }
 
     // MARK: IOProcs
