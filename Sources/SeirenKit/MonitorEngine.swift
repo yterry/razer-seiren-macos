@@ -546,7 +546,7 @@ public final class MonitorEngine {
     private var stallTimer: (any EngineTimer)?
     private var stallGeneration = 0
     private var stallLastCount = 0
-    private var stallUnchangedChecks = 0
+    private var stallLastChange: TimeInterval = 0
     /// The failure the last stall recorded. A start that works clears
     /// `startFailure`, so this carries the count of consecutive stalls across
     /// the restarts in between. Cleared once a route's callbacks are seen.
@@ -1370,14 +1370,15 @@ public final class MonitorEngine {
     // MARK: - Stalled-route check
 
     private static let stallCheckInterval: TimeInterval = 2
-    /// Three unchanged checks rather than two leave room for a device that
-    /// takes a few seconds to resume after wake.
-    private static let stallCheckLimit = 3
+    /// Six seconds rather than four leave room for a device that takes a few
+    /// seconds to resume after wake.
+    private static let stallTimeout: TimeInterval = 6
 
     /// Called whenever an IOProc becomes the engine's route.
     private func startStallCheck() {
         stopStallCheck()
         stallLastCount = hardware.routeCallbackCount
+        stallLastChange = clock.uptime
         let generation = stallGeneration
         stallTimer = clock.schedule(after: Self.stallCheckInterval, repeats: true) { [weak self] in
             guard let self, self.stallGeneration == generation else { return }
@@ -1390,7 +1391,6 @@ public final class MonitorEngine {
         stallTimer = nil
         // A firing already queued on the main actor belongs to the old route.
         stallGeneration += 1
-        stallUnchangedChecks = 0
     }
 
     /// A device can stop calling the IOProc while it stays listed, as USB
@@ -1402,13 +1402,13 @@ public final class MonitorEngine {
         let count = hardware.routeCallbackCount
         guard count == stallLastCount else {
             stallLastCount = count
-            stallUnchangedChecks = 0
+            stallLastChange = clock.uptime
             stallFailure = nil
             return
         }
-        stallUnchangedChecks += 1
-        guard stallUnchangedChecks >= Self.stallCheckLimit else { return }
-        let seconds = Int(Double(stallUnchangedChecks) * Self.stallCheckInterval)
+        let silence = clock.uptime - stallLastChange
+        guard silence >= Self.stallTimeout else { return }
+        let seconds = Int(silence.rounded())
         routeStalls += 1
         EventLog.shared.log(category: .route, message: "route stalled: no callbacks for \(seconds) s")
         teardownProc(reason: "stalled")

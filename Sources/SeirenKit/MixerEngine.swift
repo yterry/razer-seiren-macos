@@ -228,10 +228,10 @@ public final class MixerEngine {
     private var startFailure: StartFailure?
     /// Failed starts since the last working one, for the event log only.
     private var failedStarts = 0
-    /// The running route's callback count at the last heartbeat, and the
-    /// heartbeats in a row that found it there.
+    /// The running route's callback count at the last heartbeat, and when it
+    /// last changed.
     private var lastCallbacks: UInt64 = 0
-    private var unchangedChecks = 0
+    private var lastCallbackChange: TimeInterval = 0
     /// The failure the last stall recorded. A restart that works clears
     /// `startFailure`, so this carries the count of stalls in a row across
     /// restarts. Cleared once callbacks are seen.
@@ -427,10 +427,10 @@ public final class MixerEngine {
         teardown()
         snapshot = current
         lastCallbacks = 0
-        unchangedChecks = 0
         let status = start(current)
         if status == noErr {
             isStarted = true
+            lastCallbackChange = clock.uptime
             EventLog.shared.log(category: .mixer, message:
                 "start: \(channels.count) channels, \(lastDiagnostics.taps.count) taps")
             if failedStarts > 0 {
@@ -452,9 +452,8 @@ public final class MixerEngine {
     }
 
     private static let heartbeatInterval: TimeInterval = 1.5
-    /// The first unchanged heartbeat starts the wait, so five span at least
-    /// 6 s, the time `MonitorEngine` allows a silent route.
-    private static let stallCheckLimit = 5
+    /// How long a route may go without a callback, as in `MonitorEngine`.
+    private static let stallTimeout: TimeInterval = 6
 
     /// The HAL can stop calling the IOProc while the aggregate stays listed.
     /// A stall is handled as a failed start, so the start backoff applies and
@@ -464,12 +463,11 @@ public final class MixerEngine {
         let count = seiren_mixer_callbacks(dsp)
         guard count == lastCallbacks else {
             lastCallbacks = count
-            unchangedChecks = 0
+            lastCallbackChange = clock.uptime
             stallFailure = nil
             return
         }
-        unchangedChecks += 1
-        guard unchangedChecks >= Self.stallCheckLimit else { return }
+        guard clock.uptime - lastCallbackChange >= Self.stallTimeout else { return }
         EventLog.shared.log(category: .mixer, message: "stalled: no callbacks for at least 6 s")
         teardown()
         let result = State.failed(kAudioHardwareNotRunningError)

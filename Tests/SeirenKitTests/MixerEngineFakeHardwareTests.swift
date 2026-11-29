@@ -561,6 +561,21 @@ final class MixerEngineFakeHardwareTests: XCTestCase {
         assertShutdownLeavesNothing(mixer, hardware)
     }
 
+    func testStallChecksRunBackToBackKeepTheRoute() throws {
+        let (hardware, mixer) = makeIdleMixer()
+        startRecording(obs, on: hardware)
+        clock.advance(by: 10)
+        let check = try XCTUnwrap(clock.pendingRepeatingAction(every: 1.5))
+        let mark = hardware.calls.count
+
+        hardware.callbacksFrozen = true
+        for _ in 0..<20 { check() }
+
+        XCTAssertEqual(mixer.state, .running)
+        XCTAssertEqual(Array(hardware.calls[mark...]), [])
+        assertShutdownLeavesNothing(mixer, hardware)
+    }
+
     func testRepeatedStallsBackOffUntilCallbacksAreSeenAgain() throws {
         let (hardware, mixer) = makeIdleMixer()
         startRecording(obs, on: hardware)

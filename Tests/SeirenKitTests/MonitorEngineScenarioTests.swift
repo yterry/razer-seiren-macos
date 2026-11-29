@@ -1007,7 +1007,7 @@ final class MonitorEngineScenarioTests: XCTestCase {
         let pendingCheck = try reconnectWithPendingStallCheck(hardware, engine: engine)
 
         // Two pauses of two unchanged checks each, with one moving check
-        // between them: the count of unchanged checks starts over.
+        // between them: the wait for a stall starts over.
         let mark = hardware.calls.count
         hardware.routeCallbacksFrozen = true
         pendingCheck()
@@ -1027,6 +1027,26 @@ final class MonitorEngineScenarioTests: XCTestCase {
         // Mode off stops the check with the route.
         engine.setMode(.off)
         XCTAssertEqual(clock.pendingTimerCount, 0, "timers left after mode off")
+
+        assertShutdownLeavesNothing(engine, hardware)
+    }
+
+    func testStallChecksRunBackToBackKeepTheRoute() throws {
+        let marker = logMarker()
+        let hardware = FakeAudioHardware(devices: [seiren], clock: clock)
+        let engine = makeEngine(on: hardware)
+        engine.setMode(.always)
+        XCTAssertEqual(engine.state, .running)
+        let check = try XCTUnwrap(clock.pendingRepeatingAction(every: 2))
+        let mark = hardware.calls.count
+
+        hardware.routeCallbacksFrozen = true
+        for _ in 0..<20 { check() }
+
+        XCTAssertEqual(engine.state, .running)
+        XCTAssertEqual(lifecycleCalls(hardware, since: mark), [])
+        XCTAssertEqual(engine.routeStalls, 0)
+        XCTAssertEqual(stallLogEntries(since: marker), [])
 
         assertShutdownLeavesNothing(engine, hardware)
     }
