@@ -299,7 +299,7 @@ public final class MonitorEngine {
         /// the hotplug listener).
         case needsFX
         case permissionDenied   // TCC: Microphone access not granted
-        case failed(Int32)      // a Core Audio call returned this OSStatus
+        case failed(Int32)      // a start failed, with this Core Audio OSStatus
     }
 
     // MARK: Observable state
