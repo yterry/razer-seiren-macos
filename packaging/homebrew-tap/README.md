@@ -8,10 +8,8 @@ automatically on each tagged release:
 
 ## Install
 
-```sh
-brew tap yterry/tap
-brew install --cask razer-seiren
-```
+Follow the [Homebrew install instructions](../../README.md#install) to add and trust the tap, then install Seiren.
+Open **Seiren** from `/Applications` and look for the microphone icon in the menu bar.
 
 A copy used to live here as a "reference snapshot," but it inevitably drifted from
 the tap (release CI bumps the tap, not this repo), so it was removed to keep one

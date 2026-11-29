@@ -68,16 +68,12 @@ Update to the latest release any time with:
 brew update && brew upgrade --cask razer-seiren
 ```
 
-Releases from **v1.1.0** on are **signed with an Apple Developer ID and notarized**, so the app opens with no Gatekeeper friction at all - each release's notes state its signing status.
-(Installing the older v1.0.0?
-That build predates the Developer ID - the cask clears its Gatekeeper quarantine flag for you, so it still launches with no manual bypass.)
-
 > The `brew trust` line is a one-time approval for a third-party tap - Homebrew 6+ requires it for any tap outside the official repos (older Homebrew ignores it harmlessly).
 > Skip it and you'll see *"Refusing to load cask … from untrusted tap"*; just run it once and retry.
 
 Then open **Seiren** from `/Applications`.
 It appears as a microphone icon (🎙) in the menu bar, with no window and no Dock icon; [First run](#first-run) covers what to do next.
-Headphone monitoring works from there.
+macOS asks for microphone access when you first enable monitoring.
 To unlock the **EQ and noise suppression** - and send the *processed* voice to other apps - open **🎙 → Voice ▸ Install Seiren FX…** once; it installs the bundled audio device and asks for your password (a one-time admin prompt).
 See [Creator features](#voice-eq--and-making-other-apps-hear-it-seiren-fx).
 
@@ -85,8 +81,7 @@ See [Creator features](#voice-eq--and-making-other-apps-hear-it-seiren-fx).
 
 1. Grab `Seiren-<version>.zip` from the [latest release](https://github.com/yterry/razer-seiren-macos/releases/latest) and unzip it.
 2. Move **Seiren.app** to `/Applications` and double-click it.
-   Releases from **v1.1.0** on are signed and notarized, so it just opens - no Gatekeeper dance.
-   (Only the old **v1.0.0** build was unsigned; if you need it, clear it once via **System Settings → Privacy & Security → Open Anyway**, or `xattr -dr com.apple.quarantine /Applications/Seiren.app`.)
+   If the release is ad-hoc signed and Gatekeeper blocks it, use **System Settings → Privacy & Security → Open Anyway**.
    Follow [First run](#first-run) to start monitoring from the menu bar.
 3. **To process what other apps record** (EQ + noise suppression in OBS / Zoom / Discord), open the 🎙 menu → **Voice ▸ Install Seiren FX…** and enter your password once - that installs the bundled virtual audio device.
    Then pick **Seiren FX** as the mic in those apps.
@@ -96,9 +91,9 @@ To build the app yourself, see [Building from source](#building-from-source).
 
 ### Is it safe?
 
-Releases from **v1.1.0** on are **signed with an Apple Developer ID and notarized by Apple**, so Gatekeeper opens them cleanly - no bypass, no warnings.
+Each release's notes state its signing status.
+**v1.1.0** was the first release signed with a Developer ID and notarized by Apple, so Gatekeeper can verify the app when you open it.
 If you'd rather not trust a prebuilt binary anyway, [build it from source](#building-from-source) - the whole app is this repo, no dependencies.
-(The old **v1.0.0** build predates the Developer ID and is unsigned; its one-time **Open Anyway** instructions live in that release's notes, and the Homebrew cask clears its quarantine flag automatically.)
 If you find a security problem, please report it privately as described in the [security policy](SECURITY.md).
 
 To verify a release before unzipping it, download the zip and its matching `.sha256` file into the same folder.
@@ -320,8 +315,8 @@ The details are in [How it works](CONTRIBUTING.md#how-it-works), [the latency tr
 - **Lighting needs Input Monitoring (TCC).**
   The Chroma ring is driven over the mic's HID channel, which macOS gates behind **Input Monitoring**.
   The app only asks when you first use Lighting.
-- **Old builds (v1.0.0 and earlier) are unsigned.**
-  Current releases are signed and notarized; only the old builds need the one-time Gatekeeper bypass.
+- **Signing status is per release.**
+  See [Is it safe?](#is-it-safe).
 - **Headphones go in the Seiren, not the Mac.**
   Monitoring routes mic → *Seiren's* output.
   Plug your headphones into the mic.

@@ -237,7 +237,7 @@ In the commands, `X.Y.Z` is the new version and `P.Q.R` is the previous release.
 ### Release notes
 
 The [releases page](https://github.com/yterry/razer-seiren-macos/releases) is the record of what changed in each version.
-A release's notes start with a fixed paragraph about installing, written by the workflow's "Write release notes" step.
+A release's notes start with a paragraph about installing, written by `scripts/write-release-notes.sh` according to whether the build is signed.
 Below it, GitHub lists every pull request merged since the previous release, one line each: the pull request's title, its author and a link.
 No label, author or title prefix is left out of that list.
 Users read those titles as the list of changes, so title each pull request as a plain sentence about what changed, in the `type(scope): summary` form the repository already uses.
