@@ -22,6 +22,14 @@ if [[ -n "${APPLE_ID:-}" && -n "${APPLE_TEAM_ID:-}" && -n "${NOTARY_PASSWORD:-}"
 fi
 
 json_field() { python3 -c "import json,sys; print(json.load(sys.stdin).get('$1',''))"; }
+submission_id() {
+  python3 -c '
+import json, sys
+value = json.load(sys.stdin).get("id")
+if isinstance(value, str) and value.strip():
+    print(value)
+'
+}
 
 # Submit WITHOUT --wait and poll the status ourselves: Apple's processing runs
 # for many minutes, and a single dropped connection inside `--wait` has failed
@@ -32,12 +40,14 @@ for attempt in 1 2 3; do
   # (a failing submit here is retried, not fatal - the non-final position in
   # an if-condition is exempt from set -e, and the if makes that explicit)
   if SUB_ID="$(xcrun notarytool submit "${ZIP}" "${CRED[@]}" --output-format json \
-      | json_field id)" && [[ -n "${SUB_ID}" ]]; then
+      | submission_id)" && [[ -n "${SUB_ID}" ]]; then
     break
   fi
   SUB_ID=""
-  echo "    submit failed; retrying in 30s"
-  sleep 30
+  if [[ "$attempt" != 3 ]]; then
+    echo "    submit failed; retrying in 30s"
+    sleep 30
+  fi
 done
 [[ -n "${SUB_ID}" ]] || { echo "==> giving up: could not submit"; exit 1; }
 echo "    submission id: ${SUB_ID}"

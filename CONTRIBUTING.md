@@ -204,7 +204,7 @@ See [How support for other Seiren / Razer mics works](#how-support-for-other-sei
 
 ```sh
 swift build          # must succeed (CI pins a full Xcode toolchain)
-make test            # release checksum and verifier tests, SeirenFX driver tests, swift test; must pass
+make test            # release script checks, SeirenFX driver tests, swift test; must pass
 swift run seiren-mac # smoke-test the menu-bar app
 ```
 
