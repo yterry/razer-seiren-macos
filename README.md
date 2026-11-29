@@ -315,8 +315,8 @@ The details are in [How it works](CONTRIBUTING.md#how-it-works), [the latency tr
 - **Lighting needs Input Monitoring (TCC).**
   The Chroma ring is driven over the mic's HID channel, which macOS gates behind **Input Monitoring**.
   The app only asks when you first use Lighting.
-- **Old builds (v1.0.0 and earlier) are unsigned.**
-  Current releases are signed and notarized; only the old builds need the one-time Gatekeeper bypass.
+- **Signing status is per release.**
+  See [Is it safe?](#is-it-safe).
 - **Headphones go in the Seiren, not the Mac.**
   Monitoring routes mic → *Seiren's* output.
   Plug your headphones into the mic.

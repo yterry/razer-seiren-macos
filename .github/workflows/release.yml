@@ -24,8 +24,8 @@ name: Release
 # Signing is opt-in via repository secrets. When MACOS_CERT_P12 (and friends)
 # are present, the build is Developer-ID-signed, notarized, and stapled -
 # Gatekeeper opens it with no warning. Without the secrets, a tag push falls
-# back to the ad-hoc build with the one-time-bypass release notes, so a release
-# can never fail just because signing isn't configured. A manual run with
+# back to the ad-hoc build, whose release notes say so, so a release can never
+# fail just because signing isn't configured. A manual run with
 # sign=true fails instead of falling back to the ad-hoc build.
 #
 # Required secrets for signed releases:
@@ -121,8 +121,7 @@ jobs:
           fi
           # Signing is all-or-nothing: once the certificate is present, a
           # missing companion secret fails HERE, loudly - not halfway through
-          # the run, and never by silently publishing an unsigned build under
-          # a version the README documents as signed and notarized.
+          # the run, and never by silently publishing an unsigned build.
           missing=""
           [ -n "${CERT_PASSWORD}" ]        || missing="${missing} MACOS_CERT_PASSWORD"
           [ "${HAVE_APPLE_ID}" = "true" ]  || missing="${missing} APPLE_ID"
