@@ -377,6 +377,32 @@ final class MonitorEngineScenarioTests: XCTestCase {
         assertShutdownLeavesNothing(engine, hardware)
     }
 
+    func testMissingDirectIOProcReportsFailureAndRetriesAfterBackoff() {
+        for (returned, expected) in [(noErr, kAudioHardwareUnspecifiedError),
+                                     (kAudioHardwareBadDeviceError, kAudioHardwareBadDeviceError)] {
+            let hardware = FakeAudioHardware(devices: [seiren], clock: clock)
+            hardware.nextCreationWithoutID = returned
+            let engine = makeEngine(on: hardware)
+            let monitor = IOProc(kind: .monitor, device: seiren.id)
+            let marker = logMarker()
+
+            engine.setMode(.always)
+            XCTAssertEqual(engine.state, .failed(expected))
+            XCTAssertTrue(engine.isRetryScheduled)
+            assertLoggedIOProcFailure(expected, category: .route, since: marker)
+            clock.advance(by: 4)
+            XCTAssertEqual(engine.state, .failed(expected))
+            XCTAssertEqual(lifecycleCalls(hardware), [])
+
+            clock.advance(by: 1)
+            XCTAssertEqual(engine.state, .running)
+            XCTAssertFalse(engine.isRetryScheduled)
+            XCTAssertEqual(hardware.runningIOProcs, [monitor])
+            XCTAssertEqual(lifecycleCalls(hardware), [.createIOProc(monitor), .startIOProc(monitor)])
+            assertShutdownLeavesNothing(engine, hardware)
+        }
+    }
+
     func testReplacementMicReusingDeviceIDGetsItsOwnStartBackoff() {
         let hardware = FakeAudioHardware(devices: [seiren], clock: clock)
         let failure = kAudioHardwareUnspecifiedError
@@ -589,6 +615,34 @@ final class MonitorEngineScenarioTests: XCTestCase {
     }
 
     // MARK: Seiren FX start fails and direct monitoring runs in its place
+
+    func testMissingFXIOProcDestroysAggregateAndKeepsDirectMonitorUntilRetry() {
+        for (returned, expected) in [(noErr, kAudioHardwareUnspecifiedError),
+                                     (kAudioHardwareBadDeviceError, kAudioHardwareBadDeviceError)] {
+            let hardware = FakeAudioHardware(devices: [seiren, fx, fxFeeder], clock: clock)
+            hardware.nextCreationWithoutID = returned
+            let engine = makeEngine(on: hardware)
+            let monitor = IOProc(kind: .monitor, device: seiren.id)
+            let marker = logMarker()
+
+            engine.setMode(.always)
+            XCTAssertEqual(engine.state, .running)
+            XCTAssertEqual(engine.fxRouteFailure, expected)
+            XCTAssertTrue(hardware.aggregates.isEmpty)
+            XCTAssertEqual(hardware.runningIOProcs, [monitor])
+            assertLoggedIOProcFailure(expected, category: .route, since: marker)
+            let mark = hardware.calls.count
+            clock.advance(by: 4)
+            XCTAssertEqual(lifecycleCalls(hardware, since: mark), [])
+            XCTAssertFalse(engine.isRoutingThroughFX)
+
+            clock.advance(by: 1)
+            XCTAssertTrue(engine.isRoutingThroughFX)
+            XCTAssertNil(engine.fxRouteFailure)
+            XCTAssertFalse(engine.isRetryScheduled)
+            assertShutdownLeavesNothing(engine, hardware)
+        }
+    }
 
     func testFailedSeirenFXStartFallsBackToDirectMonitoringAndRecoversAfterBackoff() throws {
         let hardware = FakeAudioHardware(devices: [seiren, fx, fxFeeder], clock: clock)
@@ -1363,6 +1417,16 @@ final class MonitorEngineScenarioTests: XCTestCase {
         assertShutdownLeavesNothing(engine, hardware)
     }
 
+    func testMissingStandbyIOProcLogsTheCreationFailure() {
+        let hardware = FakeAudioHardware(devices: [seiren, fx, fxFeeder], clock: clock)
+        hardware.nextCreationWithoutID = noErr
+        let engine = makeEngine(on: hardware)
+        let marker = logMarker()
+        engine.setMode(.auto)
+        assertLoggedIOProcFailure(kAudioHardwareUnspecifiedError, category: .standby, since: marker)
+        engine.shutdown()
+    }
+
     func testStandbyStopsForGoodOnceThisProcessIsSeenRecordingTheSeiren() {
         let hardware = FakeAudioHardware(devices: [seiren, fx, fxFeeder], clock: clock)
         let engine = makeEngine(on: hardware)
@@ -1414,6 +1478,13 @@ final class MonitorEngineScenarioTests: XCTestCase {
     }
 
     // MARK: Helpers
+
+    private func assertLoggedIOProcFailure(_ status: OSStatus, category: EventLog.Category, since marker: String,
+                                           file: StaticString = #filePath, line: UInt = #line) {
+        let entries = EventLog.shared.recent.reversed().prefix { $0.message != marker }
+        XCTAssertTrue(entries.contains { $0.category == category && $0.message.contains("create IOProc status=\(status)") },
+                      "missing IOProc creation error \(status)", file: file, line: line)
+    }
 
     /// Logs a unique entry, so a test reads only the entries logged after it.
     private func logMarker() -> String {

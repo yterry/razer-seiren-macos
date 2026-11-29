@@ -832,7 +832,8 @@ public final class MonitorEngine {
         }
         let (created, createdID) = hardware.createIOProc(on: device.id, standbyIOProc)
         guard created == noErr, let pid = createdID else {
-            logStandbyFailure("start failed: create IOProc status=\(created)", uid: device.uid)
+            let status = created == noErr ? kAudioHardwareUnspecifiedError : created
+            logStandbyFailure("start failed: create IOProc status=\(status)", uid: device.uid)
             return
         }
         let inputCount = hardware.streamCount(device.id, scope: kAudioObjectPropertyScopeInput)
@@ -1008,12 +1009,13 @@ public final class MonitorEngine {
 
         let (created, createdID) = hardware.createIOProc(on: agg, routeIOProc)
         guard created == noErr, let pid = createdID else {
+            let status = created == noErr ? kAudioHardwareUnspecifiedError : created
             if logsFailure {
-                EventLog.shared.log(category: .route, message: "start failed: create IOProc status=\(created) " +
+                EventLog.shared.log(category: .route, message: "start failed: create IOProc status=\(status) " +
                     "createAggregate=\(aggregateMS) ms")
             }
             hardware.destroyAggregateDevice(agg)
-            return .failed(created)
+            return .failed(status)
         }
         let startTime = mach_absolute_time()
         let started = hardware.startIOProc(pid, on: agg)
@@ -1082,8 +1084,9 @@ public final class MonitorEngine {
 
         let (created, createdID) = hardware.createIOProc(on: source, monitorIOProc)
         guard created == noErr, let pid = createdID else {
-            state = .failed(created)
-            EventLog.shared.log(category: .route, message: "direct start failed: create IOProc status=\(created)")
+            let status = created == noErr ? kAudioHardwareUnspecifiedError : created
+            state = .failed(status)
+            EventLog.shared.log(category: .route, message: "direct start failed: create IOProc status=\(status)")
             return nil
         }
         let startTime = mach_absolute_time()
