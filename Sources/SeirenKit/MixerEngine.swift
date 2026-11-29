@@ -513,7 +513,10 @@ public final class MixerEngine {
                 [kAudioSubDeviceUIDKey as String: mixUID, kAudioSubDeviceDriftCompensationKey as String: 1],
             ],
             kAudioAggregateDeviceTapListKey as String: tapList,
-            kAudioAggregateDeviceTapAutoStartKey as String: 1,
+            // On, the HAL holds the IOProc until a tapped app plays audio, so
+            // the voice would wait for other sound and a quiet Mac would look
+            // like a stalled route.
+            kAudioAggregateDeviceTapAutoStartKey as String: 0,
         ]
         destroyUndestroyedAggregate()
         let (created, device) = hardware.createAggregate(description)

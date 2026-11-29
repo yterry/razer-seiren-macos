@@ -5,7 +5,8 @@ import Foundation
 /// In-memory `MixerHardware`, so `MixerEngine` runs with no audio device.
 /// A test edits `devices` or `processes`, then fires the listener the HAL
 /// would have fired. A started IOProc is called as `clock` advances, as the
-/// HAL keeps calling one.
+/// HAL keeps calling one. No app is playing audio, so as in the HAL an
+/// aggregate with tap auto start is never called.
 @MainActor
 final class FakeMixerHardware: MixerHardware {
     struct Device: Equatable {
@@ -79,6 +80,8 @@ final class FakeMixerHardware: MixerHardware {
     private let clock: FakeClock
     private var procs: [AudioObjectID: (proc: AudioDeviceIOProc, clientData: UnsafeMutableRawPointer?)] = [:]
     private var callbackTimers: [AudioObjectID: any EngineTimer] = [:]
+    /// Aggregates whose start waits for a tapped app to play audio.
+    private var waitingForTappedAudio: Set<AudioObjectID> = []
 
     init(devices: [Device] = [], processes: [Process] = [], ownProcess: AudioObjectID? = nil,
          clock: FakeClock) {
@@ -196,6 +199,9 @@ final class FakeMixerHardware: MixerHardware {
                               outputStreams: subDevices.map(\.outputStreams).reduce(0, +),
                               sampleRate: subDevices[0].sampleRate, isHidden: true))
         aggregates.insert(lastObjectID)
+        if (description[kAudioAggregateDeviceTapAutoStartKey] as? Int ?? 0) != 0 {
+            waitingForTappedAudio.insert(lastObjectID)
+        }
         calls.append(.createAggregate(lastObjectID, subDeviceUIDs: subDeviceUIDs, tapUIDs: tapUIDs))
         return (noErr, lastObjectID)
     }
@@ -240,7 +246,8 @@ final class FakeMixerHardware: MixerHardware {
     }
 
     private func callIOProc(on device: AudioObjectID) {
-        guard !callbacksFrozen, let (proc, clientData) = procs[device] else { return }
+        guard !callbacksFrozen, !waitingForTappedAudio.contains(device),
+              let (proc, clientData) = procs[device] else { return }
         var time = AudioTimeStamp()
         var input = AudioBufferList(), output = AudioBufferList()
         _ = proc(device, &time, &input, &time, &output, &time, clientData)

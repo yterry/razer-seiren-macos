@@ -502,6 +502,22 @@ final class MixerEngineFakeHardwareTests: XCTestCase {
 
     // MARK: A route the HAL stops calling
 
+    func testMixerIsCalledAndKeptRunningWhileNoAppPlaysAudio() {
+        let (hardware, mixer) = makeIdleMixer()
+        startRecording(obs, on: hardware)
+        let mark = hardware.calls.count
+
+        clock.advance(by: 30)
+        let callbacks = mixer.diagnostics.callbacks
+        clock.advance(by: 30)
+
+        XCTAssertGreaterThan(callbacks, 0, "the voice must not wait for another app's audio")
+        XCTAssertGreaterThan(mixer.diagnostics.callbacks, callbacks)
+        XCTAssertEqual(mixer.state, .running)
+        XCTAssertEqual(Array(hardware.calls[mark...]), [])
+        assertShutdownLeavesNothing(mixer, hardware)
+    }
+
     func testFrozenCallbacksReleaseTheRouteAndStartAnotherAfterFiveSeconds() throws {
         let (hardware, mixer) = makeIdleMixer()
         startRecording(obs, on: hardware)
