@@ -47,10 +47,10 @@ extension AppDelegate {
         let toggle = NSMenuItem(title: Strings.mixerToggle,
                                 action: #selector(toggleMixer), keyEquivalent: "")
         toggle.target = self
-        toggle.state = mixer.isEnabled ? .on : .off
+        toggle.state = settings.mixerEnabled ? .on : .off
         menu.addItem(toggle)
         menu.addItem(disabledItem(Strings.mixerOBSHint))
-        guard mixer.isEnabled else { return }
+        guard settings.mixerEnabled else { return }
         menu.addItem(.separator())
         for channel in mixer.channels {
             let item = NSMenuItem()
@@ -163,9 +163,16 @@ extension AppDelegate {
         }
     }
 
-    @objc private func toggleMixer() {
-        mixer.setEnabled(!mixer.isEnabled)
-        settings.mixerEnabled = mixer.isEnabled
+    @objc func toggleMixer() {
+        settings.mixerEnabled.toggle()
+        applySavedMixer()
+    }
+
+    /// Hands the saved mixer choice to the engines, unless a driver change
+    /// holds it.
+    func applySavedMixer() {
+        guard !driverChangeInProgress else { return }
+        mixer.setEnabled(settings.mixerEnabled)
         engine.includeStreamMixInTriggers = mixer.isEnabled
     }
 

@@ -9,6 +9,8 @@ import SeirenDSP
 /// A private aggregate reads the processed voice from FX and non-mutating app
 /// taps, and writes only to Stream Mix. All Core Audio management stays on the
 /// main actor. The IOProc and its fixed storage live entirely in SeirenDSP C.
+/// A running mix whose IOProc has not been called for 6 s is torn down and
+/// counts as a failed start with `kAudioHardwareNotRunningError`.
 @MainActor
 public final class MixerEngine {
     public enum Source: Codable, Equatable, Sendable {
@@ -226,12 +228,25 @@ public final class MixerEngine {
     private var startFailure: StartFailure?
     /// Failed starts since the last working one, for the event log only.
     private var failedStarts = 0
+    /// The running route's callback count at the last heartbeat, and when it
+    /// last changed.
+    private var lastCallbacks: UInt64 = 0
+    private var lastCallbackChange: TimeInterval = 0
+    /// The failure the last stall recorded. A restart that works clears
+    /// `startFailure`, so this carries the count of stalls in a row across
+    /// restarts. Cleared once callbacks are seen.
+    private var stallFailure: StartFailure?
     private var aggregate: AudioObjectID?
+    /// An aggregate of ours that the HAL failed to destroy. It still holds
+    /// `aggregateUID`, so it is destroyed again before another is created.
+    private var undestroyedAggregate: AudioObjectID?
     private var proc: AudioDeviceIOProcID?
     /// AudioDeviceStart succeeded, so teardown stops a running mixer.
     private var isStarted = false
     private var tapIDs: [AudioObjectID] = []
-    private var owners: [AudioObjectID: String?] = [:]   // process object -> owning app
+    /// Process object -> the PID it had and the app that owns it. The HAL can
+    /// give a new process the object ID of one that quit.
+    private var owners: [AudioObjectID: (pid: pid_t?, app: String?)] = [:]
     private var dsp: OpaquePointer?
     private var lastDiagnostics = Diagnostics()
 
@@ -263,13 +278,17 @@ public final class MixerEngine {
         let changed = enabled != isEnabled
         isEnabled = enabled
         if enabled, timer == nil {
-            timer = clock.schedule(after: 1.5, repeats: true) { [weak self] in self?.reconcile() }
+            timer = clock.schedule(after: Self.heartbeatInterval, repeats: true) { [weak self] in
+                self?.checkForStall()
+                self?.reconcile()
+            }
         } else if !enabled {
             timer?.cancel(); timer = nil
             debounce?.cancel(); debounce = nil
             // Turning the mixer back on retries at once.
             startFailure = nil
             failedStarts = 0
+            stallFailure = nil
         }
         reconcile()
         if changed { notify() }
@@ -324,6 +343,7 @@ public final class MixerEngine {
         timer?.cancel(); timer = nil
         debounce?.cancel(); debounce = nil
         teardown()
+        destroyUndestroyedAggregate()
         for listener in systemListeners + deviceListeners { hardware.removeListener(listener) }
         systemListeners = []
         deviceListeners = []
@@ -378,15 +398,15 @@ public final class MixerEngine {
         // clears this cache because a nested app may now own its own audio.
         owners = owners.filter { objects.contains($0.key) }
         for object in objects {
+            let pid = hardware.processPID(object)
             let owner: String?
-            if let cached = owners[object] {
-                owner = cached
+            if let cached = owners[object], cached.pid == pid {
+                owner = cached.app
             } else {
-                let pid = hardware.processPID(object)
                 owner = Self.owningAppBundleID(bundleID: hardware.processBundleID(object),
                     executablePath: pid.flatMap { hardware.executablePath($0) },
                     channelBundleIDs: channelIDs)
-                owners.updateValue(owner, forKey: object)
+                owners[object] = (pid, owner)
             }
             if let owner { byApp[owner, default: []].insert(object) }
         }
@@ -406,9 +426,11 @@ public final class MixerEngine {
         }
         teardown()
         snapshot = current
+        lastCallbacks = 0
         let status = start(current)
         if status == noErr {
             isStarted = true
+            lastCallbackChange = clock.uptime
             EventLog.shared.log(category: .mixer, message:
                 "start: \(channels.count) channels, \(lastDiagnostics.taps.count) taps")
             if failedStarts > 0 {
@@ -427,6 +449,32 @@ public final class MixerEngine {
         }
         startFailure = StartFailure.recording(result: state, snapshot: current,
                                               now: clock.uptime, previous: previous)
+    }
+
+    private static let heartbeatInterval: TimeInterval = 1.5
+    /// How long a route may go without a callback, as in `MonitorEngine`.
+    private static let stallTimeout: TimeInterval = 6
+
+    /// The HAL can stop calling the IOProc while the aggregate stays listed.
+    /// A stall is handled as a failed start, so the start backoff applies and
+    /// the next attempt builds a new route.
+    private func checkForStall() {
+        guard state == .running, let dsp, let snapshot else { return }
+        let count = seiren_mixer_callbacks(dsp)
+        guard count == lastCallbacks else {
+            lastCallbacks = count
+            lastCallbackChange = clock.uptime
+            stallFailure = nil
+            return
+        }
+        guard clock.uptime - lastCallbackChange >= Self.stallTimeout else { return }
+        EventLog.shared.log(category: .mixer, message: "stalled: no callbacks for at least 6 s")
+        teardown()
+        let result = State.failed(kAudioHardwareNotRunningError)
+        startFailure = StartFailure.recording(result: result, snapshot: snapshot,
+                                              now: clock.uptime, previous: stallFailure)
+        stallFailure = startFailure
+        state = result
     }
 
     @available(macOS 14.2, *)
@@ -463,8 +511,12 @@ public final class MixerEngine {
                 [kAudioSubDeviceUIDKey as String: mixUID, kAudioSubDeviceDriftCompensationKey as String: 1],
             ],
             kAudioAggregateDeviceTapListKey as String: tapList,
-            kAudioAggregateDeviceTapAutoStartKey as String: 1,
+            // On, the HAL holds the IOProc until a tapped app plays audio, so
+            // the voice would wait for other sound and a quiet Mac would look
+            // like a stalled route.
+            kAudioAggregateDeviceTapAutoStartKey as String: 0,
         ]
+        destroyUndestroyedAggregate()
         let (created, device) = hardware.createAggregate(description)
         guard created == noErr else { return created }
         aggregate = device
@@ -527,7 +579,7 @@ public final class MixerEngine {
             hardware.destroyIOProc(proc, on: aggregate)
         }
         proc = nil
-        if let aggregate { hardware.destroyAggregateDevice(aggregate) }
+        if let aggregate { destroyAggregate(aggregate) }
         aggregate = nil
         for tap in tapIDs { hardware.destroyProcessTap(tap) }
         tapIDs = []
@@ -536,6 +588,32 @@ public final class MixerEngine {
             seiren_mixer_destroy(dsp)
             self.dsp = nil
         }
+    }
+
+    /// Destroys one of this engine's aggregates and remembers it if the HAL
+    /// keeps it. An ID that no longer has our UID is gone, or names another
+    /// device.
+    private func destroyAggregate(_ aggregate: AudioObjectID) {
+        let status = hardware.destroyAggregateDevice(aggregate)
+        let remains = status != noErr && hardware.deviceUID(aggregate) == Self.aggregateUID
+        if remains && undestroyedAggregate != aggregate {
+            EventLog.shared.log(category: .mixer, message: "destroyAggregate failed status=\(status)")
+        }
+        if remains {
+            undestroyedAggregate = aggregate
+        } else if undestroyedAggregate == aggregate {
+            undestroyedAggregate = nil
+        }
+    }
+
+    private func destroyUndestroyedAggregate() {
+        guard let aggregate = undestroyedAggregate else { return }
+        // The ID may have gone to another device since the failed attempt.
+        guard hardware.deviceUID(aggregate) == Self.aggregateUID else {
+            undestroyedAggregate = nil
+            return
+        }
+        destroyAggregate(aggregate)
     }
 
     private func installSystemListeners() {

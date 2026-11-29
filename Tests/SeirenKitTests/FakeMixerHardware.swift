@@ -4,7 +4,9 @@ import Foundation
 
 /// In-memory `MixerHardware`, so `MixerEngine` runs with no audio device.
 /// A test edits `devices` or `processes`, then fires the listener the HAL
-/// would have fired.
+/// would have fired. A started IOProc is called as `clock` advances, as the
+/// HAL keeps calling one. No app is playing audio, so as in the HAL an
+/// aggregate with tap auto start is never called.
 @MainActor
 final class FakeMixerHardware: MixerHardware {
     struct Device: Equatable {
@@ -57,6 +59,12 @@ final class FakeMixerHardware: MixerHardware {
     var aggregateResults: [OSStatus] = []
     /// Results for the next IOProc starts, in order. Once it is empty, they succeed.
     var startResults: [OSStatus] = []
+    /// Results for the next aggregate destructions, in order; an error leaves
+    /// the aggregate in place. Once it is empty, they succeed.
+    var aggregateDestroyResults: [OSStatus] = []
+    /// While true, no IOProc is called, as when the HAL stops calling one
+    /// whose aggregate stays listed.
+    var callbacksFrozen = false
 
     private(set) var calls: [Call] = []
     /// Aggregates created and not yet destroyed.
@@ -69,11 +77,18 @@ final class FakeMixerHardware: MixerHardware {
     private var listeners: [AudioHardwareListener: (property: AudioHardwareProperty, handler: @MainActor () -> Void)] = [:]
     private var lastListenerID = 0
     private var lastObjectID: AudioObjectID = 1000
+    private let clock: FakeClock
+    private var procs: [AudioObjectID: (proc: AudioDeviceIOProc, clientData: UnsafeMutableRawPointer?)] = [:]
+    private var callbackTimers: [AudioObjectID: any EngineTimer] = [:]
+    /// Aggregates whose start waits for a tapped app to play audio.
+    private var waitingForTappedAudio: Set<AudioObjectID> = []
 
-    init(devices: [Device] = [], processes: [Process] = [], ownProcess: AudioObjectID? = nil) {
+    init(devices: [Device] = [], processes: [Process] = [], ownProcess: AudioObjectID? = nil,
+         clock: FakeClock) {
         self.devices = devices
         self.processes = processes
         self.ownProcess = ownProcess
+        self.clock = clock
     }
 
     /// Taps created and not yet destroyed, in creation order.
@@ -184,14 +199,21 @@ final class FakeMixerHardware: MixerHardware {
                               outputStreams: subDevices.map(\.outputStreams).reduce(0, +),
                               sampleRate: subDevices[0].sampleRate, isHidden: true))
         aggregates.insert(lastObjectID)
+        if (description[kAudioAggregateDeviceTapAutoStartKey] as? Int ?? 0) != 0 {
+            waitingForTappedAudio.insert(lastObjectID)
+        }
         calls.append(.createAggregate(lastObjectID, subDeviceUIDs: subDeviceUIDs, tapUIDs: tapUIDs))
         return (noErr, lastObjectID)
     }
 
-    func destroyAggregateDevice(_ aggregate: AudioObjectID) {
+    func destroyAggregateDevice(_ aggregate: AudioObjectID) -> OSStatus {
+        calls.append(.destroyAggregate(aggregate))
+        let status = aggregateDestroyResults.isEmpty ? noErr : aggregateDestroyResults.removeFirst()
+        guard status == noErr else { return status }
+        let wasListed = devices.contains { $0.id == aggregate }
         devices.removeAll { $0.id == aggregate }
         aggregates.remove(aggregate)
-        calls.append(.destroyAggregate(aggregate))
+        return wasListed ? noErr : kAudioHardwareBadObjectError
     }
 
     // MARK: IOProcs
@@ -200,6 +222,7 @@ final class FakeMixerHardware: MixerHardware {
                       clientData: UnsafeMutableRawPointer?) -> (status: OSStatus, id: AudioDeviceIOProcID?) {
         guard isAlive(device) else { return (kAudioHardwareBadDeviceError, nil) }
         ioProcs.insert(device)
+        procs[device] = (proc, clientData)
         calls.append(.createIOProc(device: device))
         return (noErr, proc)
     }
@@ -213,19 +236,39 @@ final class FakeMixerHardware: MixerHardware {
     func startIOProc(_ proc: AudioDeviceIOProcID, on device: AudioObjectID) -> OSStatus {
         calls.append(.startIOProc(device: device))
         let status = startResults.isEmpty ? noErr : startResults.removeFirst()
-        if status == noErr { runningIOProcs.insert(device) }
+        if status == noErr {
+            runningIOProcs.insert(device)
+            callbackTimers[device] = clock.schedule(after: 0.5, repeats: true) { [weak self] in
+                self?.callIOProc(on: device)
+            }
+        }
         return status
+    }
+
+    private func callIOProc(on device: AudioObjectID) {
+        guard !callbacksFrozen, !waitingForTappedAudio.contains(device),
+              let (proc, clientData) = procs[device] else { return }
+        var time = AudioTimeStamp()
+        var input = AudioBufferList(), output = AudioBufferList()
+        _ = proc(device, &time, &input, &time, &output, &time, clientData)
+    }
+
+    private func stopCallbacks(on device: AudioObjectID) {
+        callbackTimers.removeValue(forKey: device)?.cancel()
     }
 
     @discardableResult
     func stopIOProc(_ proc: AudioDeviceIOProcID, on device: AudioObjectID) -> OSStatus {
         runningIOProcs.remove(device)
+        stopCallbacks(on: device)
         calls.append(.stopIOProc(device: device))
         return noErr
     }
 
     func destroyIOProc(_ proc: AudioDeviceIOProcID, on device: AudioObjectID) {
         runningIOProcs.remove(device)
+        stopCallbacks(on: device)
+        procs[device] = nil
         ioProcs.remove(device)
         calls.append(.destroyIOProc(device: device))
     }
