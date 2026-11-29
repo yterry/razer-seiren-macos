@@ -301,6 +301,9 @@ enum Strings {
     static var mixerNoOtherApps: String {
         NSLocalizedString("mixer.noOtherApps", bundle: .main, value: "No other apps are open", comment: "Menu line")
     }
+    static var mixerAllAppsAssigned: String {
+        NSLocalizedString("mixer.allAppsAssigned", bundle: .main, value: "All open apps already have a channel.", comment: "Add App menu line when every eligible app has a mixer channel")
+    }
     static var mixerLive: String {
         NSLocalizedString("mixer.state.live", bundle: .main, value: "Live · mixing into Seiren Stream Mix", comment: "Mixer state")
     }

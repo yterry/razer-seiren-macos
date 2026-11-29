@@ -1,6 +1,17 @@
 import AppKit
 import SeirenKit
 
+@MainActor
+protocol MixerAppCandidate {
+    var processIdentifier: pid_t { get }
+    var activationPolicy: NSApplication.ActivationPolicy { get }
+    var bundleIdentifier: String? { get }
+    var localizedName: String? { get }
+    var icon: NSImage? { get }
+}
+
+extension NSRunningApplication: MixerAppCandidate {}
+
 extension AppDelegate {
     func streamMixerMenuItem() -> NSMenuItem {
         let item = NSMenuItem(title: Strings.mixerTitle, action: nil, keyEquivalent: "")
@@ -57,8 +68,7 @@ extension AppDelegate {
         menu.addItem(.separator())
         let appChannels = mixer.channels.filter { if case .app = $0.source { return true }; return false }
         let add = NSMenuItem(title: Strings.mixerAddApp, action: nil, keyEquivalent: "")
-        let atLimit = appChannels.count >= MixerEngine.maxAppChannels
-        add.submenu = Self.addAppMenu(atLimit ? [] : addableApps(excluding: appChannels), atLimit: atLimit,
+        add.submenu = Self.addAppMenu(appChannels: appChannels, runningApps: NSWorkspace.shared.runningApplications,
                                       target: self)
         menu.addItem(add)
         let remove = NSMenuItem(title: Strings.mixerRemoveApp, action: nil, keyEquivalent: "")
@@ -103,49 +113,38 @@ extension AppDelegate {
         return items
     }
 
-    /// An open app that can get its own Stream Mixer channel.
-    struct MixerAppChoice {
-        var bundleID: String
-        var name: String
-        var icon: NSImage?
-    }
-
-    /// The open apps that have no channel yet, by name, each listed once.
-    private func addableApps(excluding appChannels: [MixerEngine.Channel]) -> [MixerAppChoice] {
-        let candidates = NSWorkspace.shared.runningApplications.filter { app in
-            guard app.activationPolicy == .regular, app.processIdentifier != ProcessInfo.processInfo.processIdentifier,
-                  let id = app.bundleIdentifier, !MixerEngine.isWebAppShim(bundleID: id) else { return false }
-            return id != Bundle.main.bundleIdentifier && !appChannels.contains { $0.source == .app(bundleID: id) }
-        }.sorted { ($0.localizedName ?? "").localizedCaseInsensitiveCompare($1.localizedName ?? "") == .orderedAscending }
-        var seen: Set<String> = []
-        return candidates.compactMap { app in
-            guard let id = app.bundleIdentifier, seen.insert(id).inserted else { return nil }
-            return MixerAppChoice(bundleID: id, name: app.localizedName ?? id, icon: sizedMixerIcon(app.icon))
-        }
-    }
-
-    /// The "Add App" submenu: one item per app in `choices`, or a disabled
-    /// line saying why there is nothing to add.
-    static func addAppMenu(_ choices: [MixerAppChoice], atLimit: Bool, target: AnyObject?) -> NSMenu {
+    /// List each eligible app without a channel, or explain why none can be added.
+    static func addAppMenu(appChannels: [MixerEngine.Channel], runningApps: @autoclosure () -> [any MixerAppCandidate],
+                           ownBundleID: String? = Bundle.main.bundleIdentifier, target: AnyObject?) -> NSMenu {
         let apps = NSMenu()
         apps.autoenablesItems = false
-        if atLimit {
+        if appChannels.count >= MixerEngine.maxAppChannels {
             apps.addItem(disabledItem(Strings.mixerAppLimit))
             return apps
         }
-        if choices.isEmpty { apps.addItem(disabledItem(Strings.mixerNoOtherApps)) }
-        for app in choices {
-            let choice = NSMenuItem(title: app.name, action: #selector(AppDelegate.addMixerApp(_:)),
+        let eligibleApps = runningApps().filter { app in
+            guard let id = app.bundleIdentifier else { return false }
+            return app.activationPolicy == .regular && app.processIdentifier != ProcessInfo.processInfo.processIdentifier
+                && id != ownBundleID && !MixerEngine.isWebAppShim(bundleID: id)
+        }.sorted { ($0.localizedName ?? "").localizedCaseInsensitiveCompare($1.localizedName ?? "") == .orderedAscending }
+        var seen: Set<String> = []
+        for app in eligibleApps {
+            guard let id = app.bundleIdentifier, !appChannels.contains(where: { $0.source == .app(bundleID: id) }),
+                  seen.insert(id).inserted else { continue }
+            let choice = NSMenuItem(title: app.localizedName ?? id, action: #selector(AppDelegate.addMixerApp(_:)),
                                     keyEquivalent: "")
             choice.target = target
-            choice.representedObject = app.bundleID
-            choice.image = app.icon
+            choice.representedObject = id
+            choice.image = sizedMixerIcon(app.icon)
             apps.addItem(choice)
+        }
+        if apps.items.isEmpty {
+            apps.addItem(disabledItem(eligibleApps.isEmpty ? Strings.mixerNoOtherApps : Strings.mixerAllAppsAssigned))
         }
         return apps
     }
 
-    private func sizedMixerIcon(_ image: NSImage?) -> NSImage? {
+    private static func sizedMixerIcon(_ image: NSImage?) -> NSImage? {
         let icon = image?.copy() as? NSImage
         icon?.size = NSSize(width: 16, height: 16)
         return icon
@@ -160,7 +159,7 @@ extension AppDelegate {
             let installed = NSWorkspace.shared.urlForApplication(withBundleIdentifier: id).map {
                 NSWorkspace.shared.icon(forFile: $0.path)
             }
-            return sizedMixerIcon(running ?? installed)
+            return Self.sizedMixerIcon(running ?? installed)
         }
     }
 

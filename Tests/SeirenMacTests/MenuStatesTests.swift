@@ -7,31 +7,73 @@ import XCTest
 /// Submenus that show an empty or error state instead of their usual items.
 @MainActor
 final class MenuStatesTests: XCTestCase {
-    func testAddAppWithNothingToAddShowsOneDisabledLine() throws {
-        let menu = AppDelegate.addAppMenu([], atLimit: false, target: nil)
-        XCTAssertEqual(menu.items.map(\.title), ["No other apps are open"])
-        let item = try XCTUnwrap(menu.items.first)
-        XCTAssertFalse(item.isEnabled)
-        XCTAssertNil(item.action)
+    private struct App: MixerAppCandidate {
+        var bundleIdentifier: String?
+        var localizedName: String?
+        var activationPolicy: NSApplication.ActivationPolicy = .regular
+        var processIdentifier: pid_t = -1
+        var icon: NSImage? { nil }
     }
 
-    func testAddAppListsEachChoiceWithItsBundleID() throws {
+    private func assertOnlyExplanation(_ menu: NSMenu, _ title: String, file: StaticString = #filePath, line: UInt = #line) {
+        XCTAssertEqual(menu.items.map(\.title), [title], file: file, line: line)
+        XCTAssertEqual(menu.items.map(\.isEnabled), [false], file: file, line: line)
+        XCTAssertNil(menu.items.first?.action, file: file, line: line)
+    }
+
+    func testAddAppWithNoRunningAppsShowsNoOtherApps() {
+        let menu = AppDelegate.addAppMenu(appChannels: [.init(source: .app(bundleID: "closed"), name: "Closed")],
+                                          runningApps: [], target: nil)
+        assertOnlyExplanation(menu, "No other apps are open")
+    }
+
+    func testAddAppWithOnlyIneligibleProcessesShowsNoOtherApps() {
+        let processes = [
+            App(bundleIdentifier: "helper", activationPolicy: .accessory),
+            App(bundleIdentifier: "background", activationPolicy: .prohibited),
+            App(bundleIdentifier: nil),
+            App(bundleIdentifier: "self"),
+            App(bundleIdentifier: "other", processIdentifier: ProcessInfo.processInfo.processIdentifier),
+            App(bundleIdentifier: "com.google.Chrome.app.example"),
+        ]
+        let menu = AppDelegate.addAppMenu(appChannels: [], runningApps: processes, ownBundleID: "self", target: nil)
+        assertOnlyExplanation(menu, "No other apps are open")
+    }
+
+    func testAddAppWhenEveryEligibleAppHasAChannelExplainsWhyNoneCanBeAdded() {
+        let channels = ["music", "chat"].map { MixerEngine.Channel(source: .app(bundleID: $0), name: $0) }
+        let menu = AppDelegate.addAppMenu(appChannels: channels, runningApps: [
+            App(bundleIdentifier: "music"), App(bundleIdentifier: "chat"),
+            App(bundleIdentifier: "helper", activationPolicy: .accessory),
+        ], target: nil)
+        assertOnlyExplanation(menu, "All open apps already have a channel.")
+    }
+
+    func testAddAppListsOnlyUnassignedAppsOnceByNameWithTheirBundleIDs() {
         let target = NSObject()
-        let menu = AppDelegate.addAppMenu([.init(bundleID: "com.example.music", name: "Music", icon: nil)],
-                                          atLimit: false, target: target)
-        XCTAssertEqual(menu.items.map(\.title), ["Music"])
-        let item = try XCTUnwrap(menu.items.first)
-        XCTAssertTrue(item.isEnabled)
-        XCTAssertEqual(item.action, NSSelectorFromString("addMixerApp:"))
-        XCTAssertTrue(item.target === target)
-        XCTAssertEqual(item.representedObject as? String, "com.example.music")
+        let menu = AppDelegate.addAppMenu(appChannels: [.init(source: .app(bundleID: "assigned"), name: "Assigned")],
+                                          runningApps: [
+            App(bundleIdentifier: "com.example.music", localizedName: "Music"),
+            App(bundleIdentifier: "assigned"),
+            App(bundleIdentifier: "com.example.chat", localizedName: "Chat"),
+            App(bundleIdentifier: "com.example.music", localizedName: "Music"),
+            App(bundleIdentifier: "helper", activationPolicy: .accessory),
+        ], target: target)
+        XCTAssertEqual(menu.items.map(\.title), ["Chat", "Music"])
+        XCTAssertEqual(menu.items.map { $0.representedObject as? String }, ["com.example.chat", "com.example.music"])
+        for item in menu.items {
+            XCTAssertTrue(item.isEnabled)
+            XCTAssertEqual(item.action, NSSelectorFromString("addMixerApp:"))
+            XCTAssertTrue(item.target === target)
+        }
     }
 
-    func testAddAppAtTheChannelLimitSaysSoAndListsNothing() throws {
-        let menu = AppDelegate.addAppMenu([.init(bundleID: "com.example.music", name: "Music", icon: nil)],
-                                          atLimit: true, target: nil)
-        XCTAssertEqual(menu.items.map(\.title), ["Up to 6 apps"])
-        XCTAssertFalse(try XCTUnwrap(menu.items.first).isEnabled)
+    func testAddAppAtSixChannelsAlwaysShowsTheLimit() {
+        let channels = (1...6).map { MixerEngine.Channel(source: .app(bundleID: "app\($0)"), name: "App \($0)") }
+        for processes in [[], [App(bundleIdentifier: "app1")], [App(bundleIdentifier: "new")]] {
+            let menu = AppDelegate.addAppMenu(appChannels: channels, runningApps: processes, target: nil)
+            assertOnlyExplanation(menu, "Up to 6 apps")
+        }
     }
 
     func testStudioAtAnUnsupportedRateShowsTheGateOnlyOnAnActiveFXRoute() {

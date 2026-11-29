@@ -259,6 +259,9 @@
 /* Menu line */
 "mixer.noOtherApps" = "No other apps are open";
 
+/* Add App menu line when every eligible app has a mixer channel */
+"mixer.allAppsAssigned" = "All open apps already have a channel.";
+
 /* Mixer state */
 "mixer.state.live" = "Live · mixing into Seiren Stream Mix";
 
