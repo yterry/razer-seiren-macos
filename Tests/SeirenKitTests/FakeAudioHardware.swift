@@ -55,6 +55,8 @@ final class FakeAudioHardware: AudioHardware {
     var recorders: [AudioDevices.RecordingProcess] = []
     /// What this process records from, or nil when it records nothing.
     var ownInputs: [AudioObjectID]?
+    /// When set, the next IOProc creation returns this status and no ID, even for noErr.
+    var nextCreationWithoutID: OSStatus?
     /// Results for the next IOProc starts, in order. Once it is empty, starts succeed.
     var startResults: [OSStatus] = []
     /// While true, `routeCallbackCount` stays put, as for a route the HAL
@@ -227,6 +229,10 @@ final class FakeAudioHardware: AudioHardware {
     }
 
     func createIOProc(on device: AudioObjectID, _ proc: AudioDeviceIOProc) -> (status: OSStatus, id: AudioDeviceIOProcID?) {
+        if let status = nextCreationWithoutID {
+            nextCreationWithoutID = nil
+            return (status, nil)
+        }
         guard isAlive(device) else { return (kAudioHardwareBadDeviceError, nil) }
         let created = ioProc(proc, on: device)
         ioProcs.insert(created)
