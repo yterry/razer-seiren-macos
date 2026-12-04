@@ -1601,6 +1601,202 @@ final class MonitorEngineScenarioTests: XCTestCase {
         }
     }
 
+    // MARK: Seiren FX needs its visible microphone
+
+    func testSeirenFXLosingItsVisibleMicrophoneClosesTheMiniUntilItReturns() throws {
+        let hardware = FakeAudioHardware(devices: [mini, fx, fxFeeder], clock: clock)
+        let engine = makeEngine(on: hardware)
+        engine.setMode(.always)
+        XCTAssertTrue(engine.isRoutingThroughFX)
+
+        // Only the hidden feeder is left, so apps have no Seiren FX to record.
+        unplug(fx, from: hardware)
+        XCTAssertFalse(engine.fxAvailable)
+        XCTAssertFalse(engine.isRoutingThroughFX)
+        XCTAssertEqual(engine.state, .needsFX)
+        XCTAssertTrue(hardware.runningIOProcs.isEmpty, "the microphone must close")
+
+        plug(fx, into: hardware)
+        XCTAssertTrue(engine.fxAvailable)
+        XCTAssertEqual(engine.state, .running)
+        XCTAssertTrue(engine.isRoutingThroughFX)
+        XCTAssertEqual(lastAggregateSubDevices(hardware), [mini.uid, fxFeeder.uid])
+        assertShutdownLeavesNothing(engine, hardware)
+    }
+
+    func testSeirenFXFeederArrivingBeforeItsMicrophoneStartsNothingUntilTheMicrophoneArrives() throws {
+        let hardware = FakeAudioHardware(devices: [mini], clock: clock)
+        let engine = makeEngine(on: hardware)
+        engine.setMode(.always)
+        XCTAssertEqual(engine.state, .needsFX)
+
+        plug(fxFeeder, into: hardware)
+        XCTAssertFalse(engine.fxAvailable)
+        XCTAssertEqual(engine.state, .needsFX)
+        XCTAssertEqual(lifecycleCalls(hardware), [])
+
+        plug(fx, into: hardware)
+        XCTAssertTrue(engine.fxAvailable)
+        XCTAssertEqual(engine.state, .running)
+        let aggregate = try XCTUnwrap(hardware.aggregates.first)
+        let route = IOProc(kind: .route, device: aggregate)
+        XCTAssertEqual(lifecycleCalls(hardware), [
+            .createAggregate(aggregate, subDeviceUIDs: [mini.uid, fxFeeder.uid]),
+            .createIOProc(route), .startIOProc(route),
+        ])
+        assertShutdownLeavesNothing(engine, hardware)
+    }
+
+    func testSeirenWithHeadphonesMonitorsDirectlyWhileSeirenFXHasNoVisibleMicrophone() {
+        let hardware = FakeAudioHardware(devices: [seiren, fxFeeder], clock: clock)
+        let engine = makeEngine(on: hardware)
+        let monitor = IOProc(kind: .monitor, device: seiren.id)
+        engine.setMode(.always)
+        XCTAssertEqual(engine.state, .running)
+        XCTAssertFalse(engine.fxAvailable)
+        XCTAssertFalse(engine.isRoutingThroughFX)
+        XCTAssertNil(engine.fxRouteFailure)
+        XCTAssertEqual(lifecycleCalls(hardware), [.createIOProc(monitor), .startIOProc(monitor)])
+
+        plug(fx, into: hardware)
+        XCTAssertTrue(engine.isRoutingThroughFX)
+        XCTAssertEqual(lastAggregateSubDevices(hardware), [seiren.uid, fxFeeder.uid])
+        assertShutdownLeavesNothing(engine, hardware)
+    }
+
+    // MARK: A failed start across an unplug
+
+    func testReplugDuringStartBackoffShowsTheFailureAndStartsAtTheOriginalDeadline() {
+        let hardware = FakeAudioHardware(devices: [mini, fx, fxFeeder], clock: clock)
+        hardware.recorders = [recorder(on: fx.id)]
+        hardware.startResults = [-50]
+        let engine = makeEngine(on: hardware)
+        engine.setMode(.auto)
+        XCTAssertEqual(engine.state, .failed(-50))
+
+        clock.advance(by: 1)
+        unplug(mini, from: hardware)
+        XCTAssertEqual(engine.state, .noDevice)
+        let mark = hardware.calls.count
+        plug(mini, into: hardware)
+        XCTAssertEqual(engine.state, .failed(-50), "the same mic is back and its start still fails")
+        XCTAssertTrue(engine.isRetryScheduled)
+
+        clock.advance(by: 3.9)
+        XCTAssertEqual(lifecycleCalls(hardware, since: mark), [], "no start before the backoff ends")
+        XCTAssertEqual(engine.state, .failed(-50))
+        clock.advance(by: 0.1)
+        XCTAssertEqual(engine.state, .running)
+        assertShutdownLeavesNothing(engine, hardware)
+    }
+
+    func testRetryNowAfterAReplugDuringStartBackoffStartsAtOnce() {
+        let hardware = FakeAudioHardware(devices: [mini, fx, fxFeeder], clock: clock)
+        hardware.recorders = [recorder(on: fx.id)]
+        hardware.startResults = [-50]
+        let engine = makeEngine(on: hardware)
+        engine.setMode(.auto)
+        unplug(mini, from: hardware)
+        plug(mini, into: hardware)
+        XCTAssertEqual(engine.state, .failed(-50))
+
+        engine.retryNow()
+        XCTAssertEqual(engine.state, .running)
+        XCTAssertFalse(engine.isRetryScheduled)
+        assertShutdownLeavesNothing(engine, hardware)
+    }
+
+    // MARK: A sample-rate listener that could not be installed
+
+    func testRouteCheckFindsARateChangeTheMissingListenerWouldHaveReported() throws {
+        let hardware = FakeAudioHardware(devices: [mini, fx, fxFeeder], clock: clock)
+        hardware.refusesListener = { if case .sampleRate = $0 { true } else { false } }
+        let engine = makeEngine(on: hardware)
+        defer { engine.setNoiseSuppression(.off) }
+        engine.setNoiseSuppression(.studio)
+        engine.setMode(.always)
+        XCTAssertTrue(engine.studioAvailable)
+        let aggregate = try XCTUnwrap(hardware.aggregates.first)
+        let route = IOProc(kind: .route, device: aggregate)
+        let index = try XCTUnwrap(hardware.devices.firstIndex { $0.id == aggregate })
+
+        hardware.devices[index].sampleRate = 44100
+        hardware.fireSampleRateChanged(on: aggregate)
+        XCTAssertEqual(engine.routeDiagnostics.sampleRate, 48000, "no listener heard the change")
+        let mark = hardware.calls.count
+        clock.advance(by: 2)
+        XCTAssertEqual(engine.routeDiagnostics.sampleRate, 44100)
+        XCTAssertFalse(engine.studioAvailable, "Studio cannot run at 44.1 kHz")
+        XCTAssertEqual(lifecycleCalls(hardware, since: mark), [.stopIOProc(route), .startIOProc(route)])
+        XCTAssertEqual(engine.state, .running)
+
+        // Once the listener installs, it handles the next change with no wait.
+        hardware.refusesListener = { _ in false }
+        clock.advance(by: 2)
+        XCTAssertTrue(hardware.listenedProperties.contains(.sampleRate(aggregate)))
+        hardware.devices[index].sampleRate = 48000
+        hardware.fireSampleRateChanged(on: aggregate)
+        XCTAssertEqual(engine.routeDiagnostics.sampleRate, 48000)
+        XCTAssertTrue(engine.studioAvailable)
+        assertShutdownLeavesNothing(engine, hardware)
+    }
+
+    // MARK: A listed microphone that is not ready yet
+
+    func testAlwaysStartsAListedSeirenOnceItIsReadyWithNoDeviceEvent() {
+        let hardware = FakeAudioHardware(devices: [seiren], clock: clock)
+        hardware.deadDevices = [seiren.id]
+        let engine = makeEngine(on: hardware)
+        let monitor = IOProc(kind: .monitor, device: seiren.id)
+        engine.setMode(.always)
+        XCTAssertEqual(engine.state, .noDevice)
+        XCTAssertEqual(lifecycleCalls(hardware), [])
+
+        hardware.deadDevices = []
+        clock.advance(by: 1.5)
+        XCTAssertEqual(engine.state, .running)
+        XCTAssertEqual(hardware.runningIOProcs, [monitor])
+        assertShutdownLeavesNothing(engine, hardware)
+    }
+
+    func testReadinessRecheckStopsOnceTheUnreadySeirenIsUnpluggedOrModeIsOff() {
+        let hardware = FakeAudioHardware(devices: [seiren], clock: clock)
+        hardware.deadDevices = [seiren.id]
+        let engine = makeEngine(on: hardware)
+        engine.setMode(.always)
+        XCTAssertEqual(clock.pendingTimerCount, 1, "the readiness recheck")
+
+        unplug(seiren, from: hardware)
+        XCTAssertEqual(clock.pendingTimerCount, 0)
+        plug(seiren, into: hardware)
+        XCTAssertEqual(clock.pendingTimerCount, 1)
+        engine.setMode(.off)
+        XCTAssertEqual(clock.pendingTimerCount, 0)
+        engine.setMode(.always)
+        engine.shutdown()
+        XCTAssertEqual(clock.pendingTimerCount, 0)
+        XCTAssertEqual(lifecycleCalls(hardware), [])
+    }
+
+    // MARK: EQ across engines
+
+    func testANewEngineBroadcastsFlatAfterAnEarlierEngineUsedAnEQPreset() throws {
+        let hardware = FakeAudioHardware(devices: [mini, fx, fxFeeder], clock: clock)
+        let earlier = makeEngine(on: hardware)
+        earlier.setEQPreset(.broadcast)
+        earlier.setEQEnabled(true)
+        earlier.setMode(.always)
+        XCTAssertNotEqual(try renderRoute(hardware), [[0.5]], "the earlier engine's EQ shapes the broadcast")
+        earlier.shutdown()
+        clock.advance(by: 0)
+
+        let engine = makeEngine(on: hardware)
+        engine.setMode(.always)
+        XCTAssertFalse(engine.eqEnabled)
+        XCTAssertEqual(try renderRoute(hardware), [[0.5]], "a new engine's EQ is off, so the voice passes untouched")
+        assertShutdownLeavesNothing(engine, hardware)
+    }
+
     // MARK: Helpers
 
     /// Runs the route IOProc on one buffer of 0.5, with one output buffer per

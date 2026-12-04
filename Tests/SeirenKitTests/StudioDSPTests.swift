@@ -78,4 +78,65 @@ final class StudioDSPTests: XCTestCase {
         XCTAssertLessThan(maxAbs, 2.0, "stays ~unit range — scaling pairs correctly (no ×32768 blowup)")
         seiren_dsp_set_studio(0)
     }
+
+    /// One second of a tone in steady noise at `rate`.
+    private func noisyTone(rate: Int) -> [Float] {
+        var seed: UInt32 = 1
+        return (0..<rate).map { n in
+            seed = seed &* 1_664_525 &+ 1_013_904_223
+            let noise = Float(seed >> 8) / Float(1 << 24) - 0.5
+            return Float(0.3 * sin(2 * Double.pi * 440 * Double(n) / Double(rate))) + 0.05 * noise
+        }
+    }
+
+    /// Studio's output for `signal` from a new state, fed in buffers that
+    /// cycle through `sizes`.
+    private func studio(_ signal: [Float], buffers sizes: [Int], is96k: Bool) -> [Float] {
+        seiren_dsp_set_studio(0)
+        seiren_dsp_set_studio(1)
+        var out = signal
+        out.withUnsafeMutableBufferPointer { samples in
+            var start = 0
+            for size in sizes.cycled() {
+                guard start < samples.count else { break }
+                let n = min(size, samples.count - start)
+                seiren_dsp_studio_process(samples.baseAddress! + start, Int32(n), is96k ? 1 : 0)
+                start += n
+            }
+        }
+        return out
+    }
+
+    /// Long and uneven buffers are denoised exactly like 128-frame buffers:
+    /// after startup the output is the small-buffer output at a fixed delay.
+    func testStudioOutputDoesNotDependOnBufferSizeAt48And96kHz() throws {
+        for (rate, small, partitions) in [
+            (48000, 128, [[2048], [4000, 100, 480, 7, 1000]]),
+            (96000, 256, [[4096], [6000, 200, 960, 2, 2000]]),
+        ] {
+            let signal = noisyTone(rate: rate)
+            let reference = studio(signal, buffers: [small], is96k: rate == 96000)
+            // The second half, less the widest delay difference searched.
+            let maxDelay = 4000
+            let compared = (rate / 2)..<(signal.count - maxDelay)
+            XCTAssertNotEqual(Array(reference[compared]), Array(signal[compared]), "Studio processes the reference")
+            for sizes in partitions {
+                let output = studio(signal, buffers: sizes, is96k: rate == 96000)
+                let delay = (-maxDelay...maxDelay).first { d in
+                    compared.allSatisfy { output[$0] == reference[$0 - d] }
+                }
+                XCTAssertNotNil(delay, "\(rate) Hz in buffers of \(sizes)")
+            }
+        }
+    }
+}
+
+private extension Array {
+    /// The elements in order, repeated forever.
+    func cycled() -> UnfoldSequence<Element, Int> {
+        sequence(state: 0) { index in
+            defer { index = (index + 1) % count }
+            return self[index]
+        }
+    }
 }

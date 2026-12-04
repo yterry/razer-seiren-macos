@@ -108,9 +108,13 @@ package enum AudioDevices {
         return device
     }
 
+    /// Apps can record Seiren FX only from its visible microphone, so its
+    /// output counts only while that microphone is listed. A legacy duplex
+    /// Seiren FX device is both the microphone and the output.
     package static func fxOutputDevice() -> AudioObjectID? {
-        device(forUID: MonitorEngine.fxFeederUID)
-            ?? fxDevice().flatMap { hasStreams($0, scope: kAudioObjectPropertyScopeOutput) ? $0 : nil }
+        guard let fx = fxDevice() else { return nil }
+        return device(forUID: MonitorEngine.fxFeederUID)
+            ?? (hasStreams(fx, scope: kAudioObjectPropertyScopeOutput) ? fx : nil)
     }
 
     package static func streamMixOutputDevice() -> AudioObjectID? {

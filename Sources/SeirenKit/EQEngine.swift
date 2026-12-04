@@ -171,9 +171,12 @@ public final class EQEngine {
         republish()
     }
 
-    /// Recompute coefficients for a new sample rate (e.g. device/format change).
+    /// Recompute the coefficients for `fs` and publish them, even when the
+    /// rate is unchanged: the C core holds one EQ for the whole process, so a
+    /// route being prepared must get this engine's EQ, not one an earlier
+    /// engine published.
     public func setSampleRate(_ fs: Double) {
-        guard fs > 0, fs != sampleRate else { return }
+        guard fs > 0 else { return }
         sampleRate = fs
         republish()
     }

@@ -62,6 +62,9 @@ final class FakeAudioHardware: AudioHardware {
     /// Results for the next aggregate destructions, in order; an error leaves
     /// the aggregate in place. Once it is empty, they succeed.
     var aggregateDestroyResults: [OSStatus] = []
+    /// Listeners for the properties this returns true for are not installed,
+    /// as when the HAL refuses a registration.
+    var refusesListener: (AudioHardwareProperty) -> Bool = { _ in false }
     /// While true, `routeCallbackCount` stays put, as for a route the HAL
     /// has stopped calling.
     var routeCallbacksFrozen = false
@@ -131,8 +134,9 @@ final class FakeAudioHardware: AudioHardware {
     }
 
     func fxOutputDevice() -> AudioObjectID? {
-        device(forUID: MonitorEngine.fxFeederUID)
-            ?? fxDevice().flatMap { streamCount($0, scope: kAudioObjectPropertyScopeOutput) > 0 ? $0 : nil }
+        guard let fx = fxDevice() else { return nil }
+        return device(forUID: MonitorEngine.fxFeederUID)
+            ?? (streamCount(fx, scope: kAudioObjectPropertyScopeOutput) > 0 ? fx : nil)
     }
 
     func streamMixDevice() -> AudioObjectID? {
@@ -287,6 +291,7 @@ final class FakeAudioHardware: AudioHardware {
 
     func addListener(for property: AudioHardwareProperty,
                      _ handler: @escaping @MainActor @Sendable () -> Void) -> AudioHardwareListener? {
+        guard !refusesListener(property) else { return nil }
         lastListenerID += 1
         let listener = AudioHardwareListener(id: lastListenerID)
         listeners[listener] = (property, handler)
