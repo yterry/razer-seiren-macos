@@ -358,6 +358,39 @@ final class EQEngineTests: XCTestCase {
         XCTAssertLessThan(quiet, 0.00005, "sub-threshold noise is muted")
     }
 
+    /// Gates `blocks` blocks of 128 samples at a constant `level` and
+    /// returns the last block.
+    private func gateConstant(_ level: Float, blocks: Int) -> [Float] {
+        var buf = [Float]()
+        for _ in 0..<blocks {
+            buf = [Float](repeating: level, count: 128)
+            buf.withUnsafeMutableBufferPointer { seiren_dsp_gate($0.baseAddress, Int32($0.count), 1) }
+        }
+        return buf
+    }
+
+    func testGateTurnedBackOnDuringQuietInputStartsClosed() {
+        seiren_dsp_reset()
+        seiren_dsp_set_gate(1, -50, Float(fs))
+        XCTAssertEqual(gateConstant(0.3, blocks: 48).last ?? 0, 0.3, accuracy: 0.001, "speech opens the gate")
+        seiren_dsp_set_gate(0, -50, Float(fs))
+        XCTAssertEqual(gateConstant(0.001, blocks: 375), [Float](repeating: 0.001, count: 128),
+                       "a second of quiet room noise passes while the gate is off")
+        seiren_dsp_set_gate(1, -50, Float(fs))
+        XCTAssertEqual(gateConstant(0.001, blocks: 1), [Float](repeating: 0, count: 128),
+                       "the gate comes back closed, like a new one")
+        XCTAssertGreaterThan(gateConstant(0.3, blocks: 4).last ?? 0, 0.28, "speech still opens it within 11 ms")
+    }
+
+    func testGateLeftOnHoldsOpenThroughAShortPauseAndThenCloses() {
+        seiren_dsp_reset()
+        seiren_dsp_set_gate(1, -50, Float(fs))
+        _ = gateConstant(0.3, blocks: 48)
+        // Hold keeps the gate open for 200 ms after the envelope falls below the threshold.
+        XCTAssertGreaterThan(gateConstant(0.001, blocks: 1).first ?? 0, 0.00099)
+        XCTAssertLessThan(gateConstant(0.001, blocks: 375).last ?? 1, 0.0001, "closed a second later")
+    }
+
     /// The mono EQ (state bank 1, used by the broadcast branch) must match the
     /// proven interleaved EQ (bank 0) sample-for-sample on the same input — the
     /// split monitor/broadcast routing relies on the two banks being identical.

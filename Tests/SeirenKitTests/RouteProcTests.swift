@@ -230,22 +230,88 @@ final class RouteProcTests: XCTestCase {
         XCTAssertEqual(engine.takeBroadcastPeak(), 0)
     }
 
+    func testStudioDenoisesCallbacksLongerThanItsFrameBridgeAndLeavesTheMonitorUndelayed() {
+        let clock = FakeClock()
+        let engine = MonitorEngine(hardware: FakeAudioHardware(clock: clock), clock: clock)
+        defer { engine.shutdown() }
+        engine.level = 0.25
+        gMonitorOutBuffers = 1
+        seiren_route_set_studio_96k(0)
+        seiren_dsp_set_studio(1)
+        defer { seiren_dsp_set_studio(0) }
+        let frames = 2048
+        let inputs = bufferList(count: 1, frames: frames, fill: 0)
+        let mic = inputs[0].mData!.assumingMemoryBound(to: Float.self)
+        let outputs = bufferList(count: 2, frames: frames, fill: 0)
+        var n = 0
+        for callback in 0..<24 {
+            for f in 0..<frames {
+                mic[f] = Float(0.35 * sin(2 * Double.pi * 700 * Double(n) / 48000))
+                n += 1
+            }
+            let raw = samples(inputs, 0, frames: frames)
+            XCTAssertEqual(run(inputs: inputs, outputs: outputs), noErr)
+            XCTAssertEqual(samples(outputs, 0, frames: frames), raw.map { $0 * 0.25 },
+                           "callback \(callback): the headphones hear the mic with no delay")
+            XCTAssertNotEqual(samples(outputs, 1, frames: frames), raw,
+                              "callback \(callback): Seiren FX must not get the unprocessed mic")
+        }
+    }
+
+    /// While direct monitoring hands over to Seiren FX, both IOProcs run at
+    /// once on their own HAL threads, and the menu may set the level and read
+    /// diagnostics meanwhile. Every callback must count. Run under
+    /// `swift test --sanitize=thread` to check these accesses for data races.
+    func testOverlappingProcsCountEveryCallbackWhileTheLevelChanges() {
+        let clock = FakeClock()
+        let engine = MonitorEngine(hardware: FakeAudioHardware(clock: clock), clock: clock)
+        defer { engine.shutdown() }
+        gMonitorOutBuffers = 0
+        seiren_route_reset_diagnostics()
+        let callbacksPerProc = 100_000
+        let group = DispatchGroup()
+        for proc in [monitorIOProc, routeIOProc] {
+            DispatchQueue.global(qos: .userInitiated).async(group: group) {
+                var mic: Float = 0.5, out: Float = 0
+                withUnsafeMutablePointer(to: &mic) { micData in
+                    withUnsafeMutablePointer(to: &out) { outData in
+                        var input = AudioBufferList(mNumberBuffers: 1, mBuffers: AudioBuffer(
+                            mNumberChannels: 1, mDataByteSize: 4, mData: micData))
+                        var output = AudioBufferList(mNumberBuffers: 1, mBuffers: AudioBuffer(
+                            mNumberChannels: 1, mDataByteSize: 4, mData: outData))
+                        var time = AudioTimeStamp()
+                        for _ in 0..<callbacksPerProc {
+                            _ = proc(0, &time, &input, &time, &output, &time, nil)
+                        }
+                    }
+                }
+            }
+        }
+        var high = false
+        while group.wait(timeout: .now()) == .timedOut {
+            high.toggle()
+            engine.level = high ? 0.75 : 0.25
+            _ = engine.routeDiagnostics
+        }
+        XCTAssertEqual(engine.routeDiagnostics.callbacks, 2 * callbacksPerProc)
+    }
+
     func testFirstNonzeroMicTimestampIgnoresSilenceAndOnlyRecordsOnce() {
-        gDiagFirstInputTime = 0
-        defer { gDiagFirstInputTime = 0 }
+        seiren_route_reset_diagnostics()
+        defer { seiren_route_reset_diagnostics() }
         let inputs = bufferList(count: 1, frames: 16, fill: 0)
         let outputs = bufferList(count: 1, frames: 16, fill: 0)
         XCTAssertEqual(run(inputs: inputs, outputs: outputs), noErr)
-        XCTAssertEqual(gDiagFirstInputTime, 0)
+        XCTAssertEqual(seiren_route_first_input_time(), 0)
 
         let before = mach_absolute_time()
         inputs[0].mData!.assumingMemoryBound(to: Float.self)[15] = -0.25
         XCTAssertEqual(run(inputs: inputs, outputs: outputs), noErr)
-        let first = gDiagFirstInputTime
+        let first = seiren_route_first_input_time()
         XCTAssertGreaterThanOrEqual(first, before)
         XCTAssertLessThanOrEqual(first, mach_absolute_time())
         XCTAssertEqual(run(inputs: inputs, outputs: outputs), noErr)
-        XCTAssertEqual(gDiagFirstInputTime, first)
+        XCTAssertEqual(seiren_route_first_input_time(), first)
     }
 
     func testStandbyZeroesEveryOutputBufferWithoutReadingInput() {

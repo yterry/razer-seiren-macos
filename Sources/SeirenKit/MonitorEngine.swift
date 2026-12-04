@@ -22,7 +22,8 @@ import SeirenDSP
 // Real-time discipline: the IOProc (`monitorIOProc`) runs on Core Audio's
 // real-time thread. It must not allocate, lock, call into the Objective-C or
 // Swift runtimes, or touch any non-`Sendable`/refcounted state. It only reads
-// plain C buffers and one global `Float` level. Everything else — device
+// plain C buffers, and the level and diagnostics it shares with the main thread
+// are C11 atomics in SeirenDSP (`seiren_route_*`). Everything else — device
 // discovery, start/stop, hotplug, auto-mode polling — happens on the main thread.
 
 /// Delegate notified (on the main actor) whenever the engine's observable state
@@ -33,15 +34,6 @@ import SeirenDSP
 
 // MARK: - Real-time globals (read by the audio thread)
 
-// The audio thread cannot safely touch a Swift class instance, so the live
-// monitor level lives in a free global. `nonisolated(unsafe)` tells the Swift 6
-// concurrency checker we are taking manual responsibility for this access: it is
-// a single naturally-atomic `Float` word, written from the main thread and read
-// from the RT thread; a torn read at worst yields one slightly-off gain sample,
-// which is inaudible and self-corrects on the next buffer. No lock is taken on
-// the audio thread, which is the whole point.
-nonisolated(unsafe) private var gMonitorLevel: Float = 0.7
-
 // How many leading output buffers belong to the source: 1 on a V3 Pro, 0 on
 // a jack-less V3 Mini. A Seiren gets the monitor branch × level; other sources
 // get silence. Every buffer after them is Seiren FX and gets broadcast at unity.
@@ -51,16 +43,10 @@ nonisolated(unsafe) var gMonitorOutBuffers: Int32 = 1
 // A fallback headset can contribute outputs, but must never play its mic back.
 nonisolated(unsafe) var gMonitorEnabled = true
 
-// Route diagnostics: plain stores from the RT procs (single writer), read on
-// the main thread through `MonitorEngine.routeDiagnostics`. A torn read is
-// harmless - these feed a probe printout and bug reports. The callback count
-// also feeds the stall check through `AudioHardware.routeCallbackCount`, which
-// only compares it with the previous read.
-nonisolated(unsafe) var gDiagCallbacks: Int64 = 0
-nonisolated(unsafe) private var gDiagInputBuffers: Int32 = 0
-nonisolated(unsafe) private var gDiagOutputBuffers: Int32 = 0
-nonisolated(unsafe) private var gDiagInputPeak: Float = 0
-nonisolated(unsafe) var gDiagFirstInputTime: UInt64 = 0
+// Route diagnostics live in SeirenDSP's atomics, read on the main thread
+// through `MonitorEngine.routeDiagnostics`. The callback count also feeds the
+// stall check through `AudioHardware.routeCallbackCount`. While the direct
+// monitor hands over to Seiren FX, both procs count into it at once.
 
 /// Output-only standby never reads the input buffers or touches route state.
 nonisolated(unsafe) let standbyIOProc: AudioDeviceIOProc = {
@@ -72,16 +58,14 @@ nonisolated(unsafe) let standbyIOProc: AudioDeviceIOProc = {
 }
 
 /// The RT callback: fan input channel 0 to every output channel, scaled by the
-/// global level; zero any trailing/extra output frames so we never emit stale
+/// monitor level; zero any trailing/extra output frames so we never emit stale
 /// buffer contents. RT-safe: no allocation, no locks, no runtime calls.
 nonisolated(unsafe) let monitorIOProc: AudioDeviceIOProc = {
     (_, _, inData, _, outData, _, _) -> OSStatus in
     let outBL = UnsafeMutableAudioBufferListPointer(outData)
     let inBL = UnsafeMutableAudioBufferListPointer(
         UnsafeMutablePointer(mutating: inData))
-    gDiagCallbacks &+= 1
-    gDiagInputBuffers = Int32(inBL.count)
-    gDiagOutputBuffers = Int32(outBL.count)
+    seiren_route_record_callback(UInt32(inBL.count), UInt32(outBL.count))
 
     // No usable input this cycle → emit silence rather than garbage.
     guard inBL.count > 0, let srcRaw = inBL[0].mData else {
@@ -93,9 +77,9 @@ nonisolated(unsafe) let monitorIOProc: AudioDeviceIOProc = {
     let srcCh = max(Int(src.mNumberChannels), 1)
     let s = srcRaw.assumingMemoryBound(to: Float.self)
     let srcFrames = Int(src.mDataByteSize) / (MemoryLayout<Float>.size * srcCh)
-    let level = gMonitorLevel
+    let level = seiren_route_monitor_level()
 
-    var peak = gDiagInputPeak
+    var peak: Float = 0
     var pf = 0
     while pf < srcFrames {
         let v = s[pf * srcCh]
@@ -103,7 +87,7 @@ nonisolated(unsafe) let monitorIOProc: AudioDeviceIOProc = {
         if a > peak { peak = a }
         pf += 1
     }
-    gDiagInputPeak = peak
+    seiren_route_record_input_level(peak)
 
     for bi in 0..<outBL.count {
         let out = outBL[bi]
@@ -137,11 +121,6 @@ nonisolated(unsafe) private var gScratch: UnsafeMutablePointer<Float>?     // br
 nonisolated(unsafe) private var gScratchMon: UnsafeMutablePointer<Float>?  // monitor branch (→ headphones)
 nonisolated(unsafe) private var gScratchCapacity: Int = 0
 
-// Whether the live route runs at 96 kHz (→ Studio NS resamples 2:1 each way).
-// Set on the main thread when NS / the sample rate is (re)applied; read on the
-// RT thread (a benign torn read, like gMonitorLevel).
-nonisolated(unsafe) private var gStudioRateIs96k: Int32 = 0
-
 /// The RT callback for the *creator* path: runs on a private aggregate device
 /// {source, SeirenFX}. Reads the source mic (aggregate input buffer 0, ch0),
 /// applies the EQ in C (`seiren_dsp_process`), then fans the processed mono mic
@@ -157,9 +136,7 @@ nonisolated(unsafe) let routeIOProc: AudioDeviceIOProc = {
     let outBL = UnsafeMutableAudioBufferListPointer(outData)
     let inBL = UnsafeMutableAudioBufferListPointer(
         UnsafeMutablePointer(mutating: inData))
-    gDiagCallbacks &+= 1
-    gDiagInputBuffers = Int32(inBL.count)
-    gDiagOutputBuffers = Int32(outBL.count)
+    seiren_route_record_callback(UInt32(inBL.count), UInt32(outBL.count))
 
     guard inBL.count > 0, let micRaw = inBL[0].mData,
           let fxBuf = gScratch, let monBuf = gScratchMon else {
@@ -180,13 +157,15 @@ nonisolated(unsafe) let routeIOProc: AudioDeviceIOProc = {
     var f = 0
     while f < frames {
         let v = mic[f * micCh]
-        if v != 0 && gDiagFirstInputTime == 0 { gDiagFirstInputTime = mach_absolute_time() }
         fxBuf[f] = v
         let a = v < 0 ? -v : v
         if a > peak { peak = a }
         f += 1
     }
-    if peak > gDiagInputPeak { gDiagInputPeak = peak }
+    if peak > 0 && seiren_route_first_input_time() == 0 {
+        seiren_route_record_first_input(mach_absolute_time())
+    }
+    seiren_route_record_input_level(peak)
     seiren_dsp_record_input_peak(peak)
     seiren_dsp_gate(fxBuf, Int32(frames), 1)                 // no-op if gate off
 
@@ -201,10 +180,10 @@ nonisolated(unsafe) let routeIOProc: AudioDeviceIOProc = {
 
     // Broadcast branch (what apps record via SeirenFX): Studio denoise then EQ.
     // The ~10 ms Studio latency lives here only. Independent EQ state bank 1.
-    seiren_dsp_studio_process(fxBuf, Int32(frames), gStudioRateIs96k)  // no-op if Studio off
+    seiren_dsp_studio_process(fxBuf, Int32(frames), seiren_route_studio_96k())  // no-op if Studio off
     seiren_dsp_process_mono(fxBuf, Int32(frames), 1)        // no-op if EQ off
 
-    let level = gMonitorLevel
+    let level = seiren_route_monitor_level()
     var broadcastPeak: Float = 0
     for bi in 0..<outBL.count {
         let out = outBL[bi]
@@ -274,8 +253,10 @@ nonisolated(unsafe) let routeIOProc: AudioDeviceIOProc = {
 /// and counts as a failed start with `kAudioHardwareNotRunningError`.
 ///
 /// Threading: this is a `@MainActor` type. All public API and Core Audio device
-/// management runs on the main thread. The only RT-thread code is the
-/// free-function `monitorIOProc`, which reads only the global level.
+/// management runs on the main thread. The RT-thread code is the free
+/// functions `monitorIOProc`, `routeIOProc` and `standbyIOProc`, which share
+/// state with this class only through SeirenDSP's lock-free C functions and
+/// the globals written before their device starts.
 @MainActor
 public final class MonitorEngine {
 
@@ -380,11 +361,11 @@ public final class MonitorEngine {
     public func takeInputClipped() -> Bool { seiren_dsp_take_input_peak() >= 0.999 }
 
     public var routeDiagnostics: RouteDiagnostics {
-        RouteDiagnostics(callbacks: Int(gDiagCallbacks),
-                         inputBuffers: Int(gDiagInputBuffers),
-                         outputBuffers: Int(gDiagOutputBuffers),
+        RouteDiagnostics(callbacks: Int(seiren_route_callbacks()),
+                         inputBuffers: Int(seiren_route_input_buffers()),
+                         outputBuffers: Int(seiren_route_output_buffers()),
                          monitorBuffers: Int(gMonitorOutBuffers),
-                         inputPeak: gDiagInputPeak,
+                         inputPeak: seiren_route_input_level(),
                          sampleRate: liveSampleRate)
     }
 
@@ -399,11 +380,11 @@ public final class MonitorEngine {
     /// Monitor gain, 0...1. Applied live to the RT proc and (by the app)
     /// persisted. Setting it is cheap and safe at any time.
     public var level: Float {
-        get { gMonitorLevel }
+        get { seiren_route_monitor_level() }
         set {
             let clamped = min(max(newValue, 0), 1)
-            guard clamped != gMonitorLevel else { return }
-            gMonitorLevel = clamped
+            guard clamped != level else { return }
+            seiren_route_set_monitor_level(clamped)
             notify()
         }
     }
@@ -512,7 +493,7 @@ public final class MonitorEngine {
         let studioOK = (fs == 48000 || fs == 96000)
         let wantStudio = (noiseSuppression == .studio) && studioOK
         let wantGate = (noiseSuppression == .gate) || (noiseSuppression == .studio && !studioOK)
-        gStudioRateIs96k = (fs == 96000) ? 1 : 0
+        seiren_route_set_studio_96k(fs == 96000 ? 1 : 0)
         seiren_dsp_set_gate(wantGate ? 1 : 0, gateThresholdDB, Float(fs))
         seiren_dsp_set_studio(wantStudio ? 1 : 0)
     }
@@ -592,7 +573,8 @@ public final class MonitorEngine {
     ///     the device's allowed range, and a failure to apply is non-fatal. 128
     ///     frames ≈ 2.7 ms at 48 kHz.
     ///   - autoPollInterval: recorder heartbeat in seconds, supplementing FX's
-    ///     running-state listener for prompt call detection.
+    ///     running-state listener for prompt call detection. It also rechecks
+    ///     a listed microphone that is not ready yet.
     ///   - fallbackEnabled: disable non-Seiren sources for deterministic tests
     ///     and diagnostics that must target only a name-matched microphone.
     ///   - microphoneAccess: the host's current microphone authorization, or
@@ -741,9 +723,13 @@ public final class MonitorEngine {
                               otherInputsSupported: otherInputsSupported)
         }
         var source = preferredSource(from: inputs)
+        // A listed microphone that is not ready yet gets no event when it
+        // becomes ready, so the poll checks it again.
+        var waitingForUnreadyInput = false
         if let first = source, !hardware.isAlive(first.device.id) {
             let liveInputs = inputs.filter { $0.id != first.device.id && hardware.isAlive($0.id) }
             source = preferredSource(from: liveInputs)
+            waitingForUnreadyInput = mode != .off
         }
         selectedSource = source
         updateSourceOutputListener(device: source?.device.id)
@@ -754,7 +740,7 @@ public final class MonitorEngine {
         reconcileStandby(source: source, fxInstalled: fx != nil, microphoneAccess: access)
 
         let dependsOnRecorders = mode == .auto || (mode != .off && source?.isSeiren == false)
-        if dependsOnRecorders { startAutoTimer() } else { stopAutoTimer() }
+        if dependsOnRecorders || waitingForUnreadyInput { startAutoTimer() } else { stopAutoTimer() }
         var triggers: Set<AudioObjectID> = []
         if let source, source.isSeiren { triggers.insert(source.device.id) }
         if let fx { triggers.insert(fx) }
@@ -956,6 +942,9 @@ public final class MonitorEngine {
         // Aggregate creation/destruction fires the devices listener too. Every
         // entry point must respect backoff, including those self-made events.
         guard Self.shouldRetryStart(route: route, failure: startFailure, now: clock.uptime) else {
+            // This route's own failed start holds it back, so report that
+            // failure, not what an unplug in between left behind.
+            if procID == nil, let startFailure { state = startFailure.result }
             if !isRetryScheduled { scheduleStartRetry() }
             return
         }
@@ -1165,8 +1154,9 @@ public final class MonitorEngine {
         routeStartedAt = startTime
         startupLogTimer = clock.schedule(after: 1, repeats: true) { [weak self] in
             guard let self, self.routeStartedAt == startTime else { return }
-            if gDiagFirstInputTime >= startTime {
-                let delay = Self.elapsedMilliseconds(since: startTime, until: gDiagFirstInputTime)
+            let firstInput = seiren_route_first_input_time()
+            if firstInput >= startTime {
+                let delay = Self.elapsedMilliseconds(since: startTime, until: firstInput)
                 EventLog.shared.log(category: .route, message: "first non-zero mic sample: \(String(format: "%.3f", delay)) ms after AudioDeviceStart")
             } else if Self.elapsedMilliseconds(since: startTime) >= 10_000 {
                 EventLog.shared.log(category: .route, message: "no non-zero mic sample within 10 s of AudioDeviceStart")
@@ -1383,6 +1373,7 @@ public final class MonitorEngine {
         stallTimer = clock.schedule(after: Self.stallCheckInterval, repeats: true) { [weak self] in
             guard let self, self.stallGeneration == generation else { return }
             self.checkForStall()
+            self.retrySampleRateListener()
         }
     }
 
@@ -1415,6 +1406,14 @@ public final class MonitorEngine {
         startFailure = stallFailure
         recordStartResult(.failed(kAudioHardwareNotRunningError), route: route)
         stallFailure = startFailure
+    }
+
+    /// A route whose sample-rate listener could not be installed would miss
+    /// a rate change, so each route check installs it again and reads the
+    /// rate, restarting the route at a new rate like the listener does.
+    private func retrySampleRateListener() {
+        guard sampleRateListener == nil, let device = procDeviceID else { return }
+        installSampleRateListener(on: device)
     }
 
     // MARK: - Auto-mode poll timer
@@ -1657,11 +1656,7 @@ public final class MonitorEngine {
     private func resetDiagnostics() {
         _ = takeBroadcastPeak()
         _ = takeInputClipped()
-        gDiagCallbacks = 0
-        gDiagInputBuffers = 0
-        gDiagOutputBuffers = 0
-        gDiagInputPeak = 0
-        gDiagFirstInputTime = 0
+        seiren_route_reset_diagnostics()
     }
 
     /// Allocate the mono EQ scratch once (process lifetime), big enough for any

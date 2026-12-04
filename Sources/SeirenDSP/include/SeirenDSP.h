@@ -96,6 +96,32 @@ void seiren_dsp_record_input_peak(float peak);
 /// Atomically read and clear the maximum since the last read.
 float seiren_dsp_take_input_peak(void);
 
+// MARK: - Route state
+//
+// The values the monitor and route IOProcs share with the main thread, each a
+// lock-free C11 atomic. Any function here is safe on any thread at any time.
+
+/// Headphone monitor gain, 0...1 (0.7 until set).
+void seiren_route_set_monitor_level(float level);
+float seiren_route_monitor_level(void);
+
+/// Whether Studio resamples 2:1 because the route runs at 96 kHz.
+void seiren_route_set_studio_96k(int is96k);
+int seiren_route_studio_96k(void);
+
+/// Diagnostics since the last reset. The IOProcs record one callback with its
+/// buffer counts, the raw microphone's largest magnitude, and the host time of
+/// the first non-zero microphone sample (later times are ignored).
+void seiren_route_record_callback(uint32_t inputBuffers, uint32_t outputBuffers);
+void seiren_route_record_input_level(float peak);
+void seiren_route_record_first_input(uint64_t hostTime);
+void seiren_route_reset_diagnostics(void);
+uint64_t seiren_route_callbacks(void);
+uint32_t seiren_route_input_buffers(void);
+uint32_t seiren_route_output_buffers(void);
+float seiren_route_input_level(void);
+uint64_t seiren_route_first_input_time(void);
+
 // MARK: - Noise gate
 //
 // A simple, zero-added-latency downward gate: when the input sits below a
@@ -110,7 +136,9 @@ float seiren_dsp_take_input_peak(void);
 void seiren_dsp_set_gate(int enabled, float thresholdDB, float sampleRate);
 
 /// Apply the gate in place to an interleaved float buffer. REAL-TIME SAFE; a
-/// no-op when disabled. Per-channel envelope/gain state persists across calls.
+/// no-op when disabled. Per-channel envelope/gain state persists across calls
+/// while the gate stays enabled; the first call that finds it enabled again
+/// after a disabled call starts from a closed gate with empty history.
 void seiren_dsp_gate(float *interleaved, int frames, int channels);
 
 // MARK: - Studio noise suppression (RNNoise)
@@ -138,7 +166,9 @@ void seiren_dsp_set_studio(int enabled);
 /// disabled. `rateIs96k` != 0 runs the 2:1 resampler (the buffer is 96 kHz);
 /// 0 means the buffer is already 48 kHz. Maintains an internal 480-sample
 /// frame bridge (latency ≈ one frame + accumulation), cleared by reset and by
-/// this function when it picks up a newly enabled state.
+/// this function when it picks up a newly enabled state. A buffer of any
+/// length is denoised: it passes through the bridge at most one frame (10 ms)
+/// at a time.
 void seiren_dsp_studio_process(float *mono, int frames, int rateIs96k);
 
 // MARK: - Stream mixer

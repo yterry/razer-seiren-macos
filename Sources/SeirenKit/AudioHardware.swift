@@ -1,5 +1,6 @@
 import CoreAudio
 import Foundation
+import SeirenDSP
 
 /// A property `MonitorEngine` or `MixerEngine` listens to for changes.
 package enum AudioHardwareProperty: Hashable, Sendable {
@@ -33,6 +34,7 @@ package protocol AudioHardware: AnyObject {
 
     func candidates() -> [MonitorEngine.Candidate]
     func fxDevice() -> AudioObjectID?
+    /// Where the route writes Seiren FX: nil unless `fxDevice()` is listed.
     func fxOutputDevice() -> AudioObjectID?
     func streamMixDevice() -> AudioObjectID?
     func defaultInputDevice() -> AudioObjectID?
@@ -185,7 +187,7 @@ package final class CoreAudioHardware: AudioHardware {
         AudioDeviceDestroyIOProcID(device, proc)
     }
 
-    package var routeCallbackCount: Int { Int(gDiagCallbacks) }
+    package var routeCallbackCount: Int { Int(seiren_route_callbacks()) }
 
     // MARK: Property listeners
 

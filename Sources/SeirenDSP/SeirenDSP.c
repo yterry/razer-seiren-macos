@@ -108,6 +108,77 @@ float seiren_dsp_take_input_peak(void) {
     return atomic_exchange_explicit(&g_input_peak, 0, memory_order_relaxed);
 }
 
+// --- Route state --------------------------------------------------------------
+// Each value is its own relaxed atomic: the readers need no ordering between
+// them, only reads and writes that are never torn or lost.
+static _Atomic(float)    g_route_monitor_level = 0.7f;
+static _Atomic(int)      g_route_studio_96k;
+static _Atomic(uint64_t) g_route_callbacks;
+static _Atomic(uint32_t) g_route_input_buffers;
+static _Atomic(uint32_t) g_route_output_buffers;
+static _Atomic(float)    g_route_input_peak;
+static _Atomic(uint64_t) g_route_first_input_time;
+
+void seiren_route_set_monitor_level(float level) {
+    atomic_store_explicit(&g_route_monitor_level, level, memory_order_relaxed);
+}
+
+float seiren_route_monitor_level(void) {
+    return atomic_load_explicit(&g_route_monitor_level, memory_order_relaxed);
+}
+
+void seiren_route_set_studio_96k(int is96k) {
+    atomic_store_explicit(&g_route_studio_96k, is96k, memory_order_relaxed);
+}
+
+int seiren_route_studio_96k(void) {
+    return atomic_load_explicit(&g_route_studio_96k, memory_order_relaxed);
+}
+
+void seiren_route_record_callback(uint32_t inputBuffers, uint32_t outputBuffers) {
+    atomic_fetch_add_explicit(&g_route_callbacks, 1, memory_order_relaxed);
+    atomic_store_explicit(&g_route_input_buffers, inputBuffers, memory_order_relaxed);
+    atomic_store_explicit(&g_route_output_buffers, outputBuffers, memory_order_relaxed);
+}
+
+void seiren_route_record_input_level(float peak) {
+    publish_peak(&g_route_input_peak, peak);
+}
+
+void seiren_route_record_first_input(uint64_t hostTime) {
+    uint64_t none = 0;
+    atomic_compare_exchange_strong_explicit(&g_route_first_input_time, &none, hostTime,
+                                            memory_order_relaxed, memory_order_relaxed);
+}
+
+void seiren_route_reset_diagnostics(void) {
+    atomic_store_explicit(&g_route_callbacks, 0, memory_order_relaxed);
+    atomic_store_explicit(&g_route_input_buffers, 0, memory_order_relaxed);
+    atomic_store_explicit(&g_route_output_buffers, 0, memory_order_relaxed);
+    atomic_store_explicit(&g_route_input_peak, 0, memory_order_relaxed);
+    atomic_store_explicit(&g_route_first_input_time, 0, memory_order_relaxed);
+}
+
+uint64_t seiren_route_callbacks(void) {
+    return atomic_load_explicit(&g_route_callbacks, memory_order_relaxed);
+}
+
+uint32_t seiren_route_input_buffers(void) {
+    return atomic_load_explicit(&g_route_input_buffers, memory_order_relaxed);
+}
+
+uint32_t seiren_route_output_buffers(void) {
+    return atomic_load_explicit(&g_route_output_buffers, memory_order_relaxed);
+}
+
+float seiren_route_input_level(void) {
+    return atomic_load_explicit(&g_route_input_peak, memory_order_relaxed);
+}
+
+uint64_t seiren_route_first_input_time(void) {
+    return atomic_load_explicit(&g_route_first_input_time, memory_order_relaxed);
+}
+
 // --- Peak limiter ------------------------------------------------------------
 // Instant attack, one-pole 120 ms release toward unity, -1 dBFS ceiling. Shared
 // by the voice EQ (one per state bank) and the Stream Mixer's bus. Without
@@ -164,6 +235,9 @@ static _Atomic(int)   g_gate_hold_samps = 0;
 static float g_gate_env[SEIREN_DSP_MAX_CHANNELS]  = {0};
 static float g_gate_gain[SEIREN_DSP_MAX_CHANNELS] = {0};
 static int   g_gate_hold[SEIREN_DSP_MAX_CHANNELS] = {0};
+// Audio thread only: whether its last call found the gate enabled. A gate it
+// finds enabled again after a bypass starts closed, from empty history.
+static int   g_gate_active = 0;
 
 // --- Studio (RNNoise) -------------------------------------------------------
 // 31-tap linear-phase half-band low-pass (Kaiser β=5), used for BOTH 2:1
@@ -186,7 +260,7 @@ static float g_us_z[HB_TAPS] = {0};   // interpolator delay line
 
 // RNNoise frame bridge, all in the 48 kHz domain, RT-owned, never allocates.
 #define STUDIO_FRAME 480              // RNNoise frame @ 48k (10 ms)
-#define STUDIO_RING  (4 * STUDIO_FRAME)  // 1920: headroom for a 96k buffer + a frame
+#define STUDIO_RING  (4 * STUDIO_FRAME)  // 1920: room for a chunk, a frame and the settled delay
 static float g_in_ring[STUDIO_RING];  static int g_in_count  = 0;  // input accumulator
 static float g_out_ring[STUDIO_RING]; static int g_out_count = 0;  // processed-output queue
 static float g_st_tmp48[STUDIO_RING];                              // scratch (decimated in / drained out)
@@ -391,30 +465,19 @@ void seiren_dsp_set_studio(int enabled)
     handoff_publish(&g_studio, publish, studio_destroy);
 }
 
-void seiren_dsp_studio_process(float *x, int frames, int rateIs96k)
+// Runs one chunk of at most STUDIO_FRAME samples at 48 kHz (twice that at
+// 96 kHz) through the frame bridge.
+static void studio_process_chunk(DenoiseState *st, float *x, int frames, int rateIs96k)
 {
-    // A new state starts from an empty frame bridge and resampler history.
-    // Both belong to this thread, so it clears them as it adopts the state.
-    if (handoff_adopt(&g_studio) && g_studio.current != NULL) {
-        memset(g_ds_z, 0, sizeof(g_ds_z));
-        memset(g_us_z, 0, sizeof(g_us_z));
-        g_in_count = 0; g_out_count = 0; g_studio_primed = 0;
-    }
-    DenoiseState *st = (DenoiseState *)g_studio.current;
-    if (st == NULL || x == NULL || frames <= 0) return;        // disabled → passthrough
-    if (rateIs96k && (frames & 1)) return;                     // need even count to halve
-
     // 1. Push input into the 48 kHz accumulator (decimate first at 96 kHz).
     int n48;
     const float *push;
     if (rateIs96k) {
         n48 = frames / 2;
-        if (n48 > STUDIO_RING) return;
         seiren_dsp_downsample2(x, g_st_tmp48, n48);
         push = g_st_tmp48;
     } else {
         n48 = frames;
-        if (n48 > STUDIO_RING) return;
         push = x;
     }
     if (g_in_count + n48 > STUDIO_RING) { g_in_count = 0; return; }  // overflow guard (shouldn't happen)
@@ -452,6 +515,28 @@ void seiren_dsp_studio_process(float *x, int frames, int rateIs96k)
     }
 }
 
+void seiren_dsp_studio_process(float *x, int frames, int rateIs96k)
+{
+    // A new state starts from an empty frame bridge and resampler history.
+    // Both belong to this thread, so it clears them as it adopts the state.
+    if (handoff_adopt(&g_studio) && g_studio.current != NULL) {
+        memset(g_ds_z, 0, sizeof(g_ds_z));
+        memset(g_us_z, 0, sizeof(g_us_z));
+        g_in_count = 0; g_out_count = 0; g_studio_primed = 0;
+    }
+    DenoiseState *st = (DenoiseState *)g_studio.current;
+    if (st == NULL || x == NULL || frames <= 0) return;        // disabled → passthrough
+    if (rateIs96k && (frames & 1)) return;                     // need even count to halve
+
+    // A buffer longer than one RNNoise frame goes through the bridge one
+    // frame's worth at a time, so it fits the fixed storage at any length.
+    const int chunk = rateIs96k ? 2 * STUDIO_FRAME : STUDIO_FRAME;
+    for (int start = 0; start < frames; start += chunk) {
+        const int left = frames - start;
+        studio_process_chunk(st, x + start, left < chunk ? left : chunk, rateIs96k);
+    }
+}
+
 void seiren_dsp_set_gate(int enabled, float threshold_db, float sample_rate)
 {
     float fs = (sample_rate > 0.0f) ? sample_rate : 48000.0f;
@@ -467,7 +552,17 @@ void seiren_dsp_set_gate(int enabled, float threshold_db, float sample_rate)
 
 void seiren_dsp_gate(float *x, int frames, int channels)
 {
-    if (!atomic_load_explicit(&g_gate_enabled, memory_order_acquire) || x == NULL || frames <= 0) return;
+    if (!atomic_load_explicit(&g_gate_enabled, memory_order_acquire)) {
+        g_gate_active = 0;
+        return;
+    }
+    if (!g_gate_active) {
+        memset(g_gate_env, 0, sizeof(g_gate_env));
+        memset(g_gate_gain, 0, sizeof(g_gate_gain));
+        memset(g_gate_hold, 0, sizeof(g_gate_hold));
+        g_gate_active = 1;
+    }
+    if (x == NULL || frames <= 0) return;
     if (channels > SEIREN_DSP_MAX_CHANNELS) channels = SEIREN_DSP_MAX_CHANNELS;
     if (channels <= 0) return;
 
