@@ -77,15 +77,8 @@ extension AppDelegate {
             // it's off — making it obvious you flip "Equalizer" first.
             let presetsHeader = disabledItem(engine.eqEnabled ? Strings.voicePreset : Strings.voicePresetTurnOnEQ)
             submenu.addItem(presetsHeader)
-            for preset in EQPreset.builtIns {
-                let p = NSMenuItem(title: Strings.eqPresetName(preset),
-                                   action: #selector(selectEQPreset(_:)), keyEquivalent: "")
-                p.target = self
-                p.state = (engine.eqPreset.name == preset.name) ? .on : .off
-                p.representedObject = preset.name
-                p.isEnabled = engine.eqEnabled
-                submenu.addItem(p)
-            }
+            Self.eqPresetItems(selected: engine.eqPreset, enabled: engine.eqEnabled, target: self)
+                .forEach(submenu.addItem)
             submenu.addItem(.separator())
             submenu.addItem(disabledItem(Strings.voiceNoiseSuppression))
             Self.noiseSuppressionItems(selected: engine.noiseSuppression, studioAvailable: engine.studioAvailable,
@@ -104,6 +97,23 @@ extension AppDelegate {
 
         item.submenu = submenu
         return item
+    }
+
+    static func eqPresetItems(selected: EQPreset, enabled: Bool, target: AnyObject?) -> [NSMenuItem] {
+        EQPreset.BuiltIn.allCases.map { builtIn in
+            let item = NSMenuItem(title: Strings.eqPresetName(builtIn.preset),
+                                  action: #selector(selectEQPreset(_:)), keyEquivalent: "")
+            item.target = target
+            item.state = selected.builtIn == builtIn ? .on : .off
+            item.representedObject = builtIn
+            item.isEnabled = enabled
+            return item
+        }
+    }
+
+    /// The preset an item from `eqPresetItems` selects.
+    static func eqPreset(chosenBy item: NSMenuItem) -> EQPreset? {
+        (item.representedObject as? EQPreset.BuiltIn)?.preset
     }
 
     static func noiseSuppressionItems(selected: MonitorEngine.NoiseSuppression, studioAvailable: Bool,
@@ -183,8 +193,7 @@ extension AppDelegate {
     }
 
     @objc private func selectEQPreset(_ sender: NSMenuItem) {
-        guard let name = sender.representedObject as? String,
-              let preset = EQPreset.builtIns.first(where: { $0.name == name }) else { return }
+        guard let preset = Self.eqPreset(chosenBy: sender) else { return }
         engine.setEQPreset(preset)
         settings.eqPreset = preset
         rebuildMenu()

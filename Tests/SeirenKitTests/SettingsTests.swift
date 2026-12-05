@@ -147,6 +147,38 @@ final class SettingsTests: XCTestCase {
         XCTAssertEqual(Settings(defaults).eqPreset, .flat)
     }
 
+    /// The values earlier versions saved under `voice.eq.preset`, with the preset each one names.
+    private let savedEQPresets: [(String, EQPreset)] = [
+        ("Flat", .flat), ("Podcast", .podcast), ("Studio", .studio), ("Broadcast", .broadcast),
+    ]
+
+    func testEachEQPresetAnEarlierVersionSavedRestoresItsBands() throws {
+        for (saved, preset) in savedEQPresets {
+            for enabled in [true, false] {
+                let defaults = try makeDefaults()
+                defaults.set(6, forKey: "schemaVersion")
+                defaults.set(enabled, forKey: "voice.eq.enabled")
+                defaults.set(saved, forKey: "voice.eq.preset")
+
+                let settings = Settings(defaults)
+
+                XCTAssertEqual(settings.eqPreset, preset, saved)
+                XCTAssertEqual(settings.eqPreset.bands, preset.bands, saved)
+                XCTAssertEqual(settings.eqEnabled, enabled, saved)
+            }
+        }
+    }
+
+    func testSavingAnEQPresetWritesTheValueEarlierVersionsRead() throws {
+        let defaults = try makeDefaults()
+        let settings = Settings(defaults)
+
+        for (saved, preset) in savedEQPresets {
+            settings.eqPreset = preset
+            XCTAssertEqual(defaults.string(forKey: "voice.eq.preset"), saved)
+        }
+    }
+
     func testUndecodableMixerDataFallsBackToDefaultChannels() throws {
         let defaults = try makeDefaults()
         defaults.set(Data("not JSON".utf8), forKey: "mixer.channels")
@@ -359,6 +391,8 @@ final class SettingsTests: XCTestCase {
             _ = Settings(defaults)
 
             XCTAssertEqual(defaults.dictionaryRepresentation() as NSDictionary, before)
+            XCTAssertEqual(Settings(defaults).eqPreset, .flat)
+            XCTAssertEqual(defaults.string(forKey: "voice.eq.preset"), "Future preset")
             XCTAssertEqual(defaults.string(forKey: "monitorMode"), mode)
             XCTAssertEqual(defaults.integer(forKey: "schemaVersion"), Settings.currentSchema + 1)
         }

@@ -15,7 +15,7 @@ public final class Settings {
         static let inputName     = "input.sourceName"
         static let level         = "monitorLevel"       // Double 0...1
         static let eqEnabled     = "voice.eq.enabled"   // Bool
-        static let eqPreset      = "voice.eq.preset"    // EQPreset.name
+        static let eqPreset      = "voice.eq.preset"    // EQPreset.BuiltIn.rawValue
         static let nsMode        = "voice.ns.mode"      // NoiseSuppression.rawValue
         static let mixerEnabled  = "mixer.enabled"
         static let mixerChannels = "mixer.channels"
@@ -153,10 +153,9 @@ public final class Settings {
     /// The persisted preset, resolved to a built-in (falls back to Flat).
     public var eqPreset: EQPreset {
         get {
-            let name = defaults.string(forKey: Key.eqPreset) ?? EQPreset.flat.name
-            return EQPreset.builtIns.first { $0.name == name } ?? .flat
+            defaults.string(forKey: Key.eqPreset).flatMap(EQPreset.BuiltIn.init(rawValue:))?.preset ?? .flat
         }
-        set { defaults.set(newValue.name, forKey: Key.eqPreset) }
+        set { defaults.set(newValue.builtIn?.rawValue ?? newValue.name, forKey: Key.eqPreset) }
     }
 
     public var noiseSuppression: MonitorEngine.NoiseSuppression {
