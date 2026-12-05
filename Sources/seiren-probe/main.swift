@@ -242,9 +242,7 @@ func streamCount(_ dev: AudioObjectID, _ scope: AudioObjectPropertyScope) -> Int
     objectIDs(dev, address(kAudioDevicePropertyStreams, scope)).count
 }
 
-func dBFS(_ linear: Float) -> String {
-    linear > 0 ? String(format: "%.1f dBFS", 20 * log10(linear)) : "silence (-inf dBFS)"
-}
+func dBFS(_ linear: Float) -> String { RouteProbeReport.dBFS(linear) }
 
 /// Run `MonitorEngine` exactly as the menu-bar app does - the creator path
 /// through Seiren FX when the driver is installed, the direct monitor
@@ -289,54 +287,12 @@ func runRoute(_ args: [String]) {
     // need the main run loop turning while we wait.
     RunLoop.main.run(until: Date(timeIntervalSinceNow: seconds))
 
-    let d = engine.routeDiagnostics
-    let fxLine: String
-    if engine.isRoutingThroughFX {
-        fxLine = "yes"
-    } else if engine.state == .waiting {
-        fxLine = "no (standby)"
-    } else {
-        fxLine = engine.fxAvailable ? "no (route inactive)" : "no (driver not installed)"
-    }
-    print("")
-    print("  state:          \(engine.state)")
-    print("  source:         \(engine.activeSource?.name ?? "(none selected)")")
-    print("  source UID:     \(engine.activeSource?.uid ?? "(none)")")
-    print("  is Seiren:      \(engine.activeSource.map { $0.isSeiren ? "yes" : "no" } ?? "n/a")")
-    print("  headphone out:  \(engine.deviceHasHeadphoneOutput ? "yes" : "no - source is not monitored")")
-    print("  via Seiren FX:  \(fxLine)")
-    print("  sample rate:    \(Int(d.sampleRate)) Hz")
-    print("  IOProc cycles:  \(d.callbacks)")
-    print("  buffers:        \(d.inputBuffers) in / \(d.outputBuffers) out " +
-          "(\(d.monitorBuffers) source outputs, \(max(0, d.outputBuffers - d.monitorBuffers)) Seiren FX)")
-    print("  mic peak:       \(dBFS(d.inputPeak))")
-    print("")
-
-    switch engine.state {
-    case .running where d.callbacks == 0:
-        print("PROBLEM: the route started but the IOProc never ran. Paste this output in an issue.")
-    case .running:
-        print("OK: the route is live.")
-        if d.inputPeak == 0 {
-            print("  …but the mic delivered pure silence. Muted? (On a V3 Mini the tap-to-mute LED is red when muted.)")
-        }
-        if !engine.deviceHasHeadphoneOutput && !engine.isRoutingThroughFX {
-            print("  NOTE: input-only mic without Seiren FX - nothing can be heard or recorded.")
-        }
-    case .needsFX:
-        print("This mic has no headphone jack, so it works only through Seiren FX.")
-        print("Install the driver (sudo scripts/install-driver.sh, or Voice ▸ Install Seiren FX… in the app) and re-run.")
-    case .permissionDenied:
-        print("Microphone access denied - grant it to your terminal under System Settings → Privacy & Security → Microphone.")
-    case .noDevice:
-        print("No input device whose name contains '\(match)'. Plug the mic in, then re-run.")
-    case .failed(let code):
-        print("\(CoreAudioCode.errorDescription(code)) starting the route. Paste this output in an issue.")
-    case .waiting:
-        print("Standby: starts when another app records from Seiren FX.")
-    case .stopped:
-        print("Unexpected state \(engine.state).")
-    }
+    let report = RouteProbeReport.Snapshot(
+        state: engine.state, source: engine.activeSource,
+        hasHeadphoneOutput: engine.deviceHasHeadphoneOutput, routesThroughFX: engine.isRoutingThroughFX,
+        fxAvailable: engine.fxAvailable, fxRouteFailure: engine.fxRouteFailure,
+        diagnostics: engine.routeDiagnostics, deviceMatch: match)
+    RouteProbeReport.lines(report).forEach { print($0) }
     engine.shutdown()
 }
 
