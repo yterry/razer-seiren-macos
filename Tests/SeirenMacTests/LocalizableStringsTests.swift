@@ -55,4 +55,37 @@ final class LocalizableStringsTests: XCTestCase {
         XCTAssertEqual(Strings.mixerChannelName(MixerEngine.Channel(source: .app(bundleID: "com.example.music"),
                                                                     name: "Music", level: 1)), "Music")
     }
+
+    /// A preset item's label is for display, so a label that differs from what is
+    /// saved still checks the saved preset and saves what earlier versions read.
+    @MainActor
+    func testPresetMenuItemsCheckAndSaveByIdentifierWhateverTheirLabels() throws {
+        let directory = FileManager.default.temporaryDirectory
+            .appendingPathComponent("SeirenMacTests.LocalizableStringsTests.\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        let suiteName = directory.appendingPathComponent("defaults").path
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suiteName))
+        addTeardownBlock {
+            UserDefaults(suiteName: suiteName)?.removePersistentDomain(forName: suiteName)
+            try FileManager.default.removeItem(at: directory)
+        }
+        let saved = ["Flat", "Podcast", "Studio", "Broadcast"]
+        let labels = ["Plano", "Pódcast", "Estudio", "Radio"]
+
+        for (index, value) in saved.enumerated() {
+            defaults.set(6, forKey: "schemaVersion")
+            defaults.set(value, forKey: "voice.eq.preset")
+            let items = AppDelegate.eqPresetItems(selected: Settings(defaults).eqPreset, enabled: true, target: nil)
+            for (item, label) in zip(items, labels) { item.title = label }
+
+            XCTAssertEqual(items.filter { $0.state == .on }.map(\.title), [labels[index]], value)
+
+            let next = (index + 1) % saved.count
+            let chosen = try XCTUnwrap(AppDelegate.eqPreset(chosenBy: items[next]))
+            Settings(defaults).eqPreset = chosen
+
+            XCTAssertEqual(defaults.string(forKey: "voice.eq.preset"), saved[next], value)
+            XCTAssertEqual(Settings(defaults).eqPreset, chosen, value)
+        }
+    }
 }

@@ -77,7 +77,28 @@ public struct EQPreset: Codable, Equatable, Sendable {
     ])
 
     /// The presets shown in the menu, in order.
-    public static let builtIns: [EQPreset] = [.flat, .podcast, .studio, .broadcast]
+    public static let builtIns: [EQPreset] = BuiltIn.allCases.map(\.preset)
+
+    /// Identifies a built-in preset apart from its name. Settings saves the raw
+    /// value under `voice.eq.preset`, so a raw value never changes once shipped.
+    public enum BuiltIn: String, CaseIterable, Sendable {
+        case flat = "Flat"
+        case podcast = "Podcast"
+        case studio = "Studio"
+        case broadcast = "Broadcast"
+
+        public var preset: EQPreset {
+            switch self {
+            case .flat: .flat
+            case .podcast: .podcast
+            case .studio: .studio
+            case .broadcast: .broadcast
+            }
+        }
+    }
+
+    /// The built-in this preset is, or nil for a custom preset.
+    public var builtIn: BuiltIn? { BuiltIn.allCases.first { $0.preset == self } }
 }
 
 // MARK: - Coefficient math (RBJ Audio-EQ-Cookbook)

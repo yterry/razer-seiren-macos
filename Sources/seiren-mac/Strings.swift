@@ -208,18 +208,18 @@ enum Strings {
     static var voicePresetTurnOnEQ: String {
         NSLocalizedString("voice.presetTurnOnEQ", bundle: .main, value: "Preset (turn on Equalizer)", comment: "Header above the EQ presets while the EQ is off")
     }
-    /// A built-in preset's name for display. The stored name stays English.
+    /// A preset's name for display. A built-in is labeled by its identifier, so its label never changes what is saved.
     static func eqPresetName(_ preset: EQPreset) -> String {
-        switch preset.name {
-        case EQPreset.flat.name:
+        switch preset.builtIn {
+        case .flat:
             NSLocalizedString("voice.preset.flat", bundle: .main, value: "Flat", comment: "EQ preset")
-        case EQPreset.podcast.name:
+        case .podcast:
             NSLocalizedString("voice.preset.podcast", bundle: .main, value: "Podcast", comment: "EQ preset")
-        case EQPreset.studio.name:
+        case .studio:
             NSLocalizedString("voice.preset.studio", bundle: .main, value: "Studio", comment: "EQ preset")
-        case EQPreset.broadcast.name:
+        case .broadcast:
             NSLocalizedString("voice.preset.broadcast", bundle: .main, value: "Broadcast", comment: "EQ preset")
-        default:
+        case nil:
             preset.name
         }
     }

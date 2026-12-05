@@ -423,4 +423,17 @@ final class EQEngineTests: XCTestCase {
             XCTAssertEqual(p, back)
         }
     }
+
+    func testCustomPresetKeepsItsNameAndBandsThroughCodable() throws {
+        let json = #"{"name":"Low pass","bands":[{"type":"lowpass","freq":8000,"gainDB":0,"q":0.5}]}"#
+        let preset = EQPreset(name: "Low pass", bands: [EQBand(type: .lowpass, freq: 8000, gainDB: 0, q: 0.5)])
+
+        let decoded = try JSONDecoder().decode(EQPreset.self, from: Data(json.utf8))
+        XCTAssertEqual(decoded, preset)
+        XCTAssertNil(decoded.builtIn)
+
+        let encoded = try JSONSerialization.jsonObject(with: JSONEncoder().encode(preset)) as? NSDictionary
+        let expected = try JSONSerialization.jsonObject(with: Data(json.utf8)) as? NSDictionary
+        XCTAssertEqual(encoded, expected)
+    }
 }
