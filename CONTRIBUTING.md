@@ -149,6 +149,7 @@ Sources/
     CoreAudioCode.swift      Core Audio error codes as readable text
     LightingController.swift, RazerLighting.swift
                              Chroma lighting over the mic's vendor HID channel
+    LightingHardware.swift   the HID device and hotplug calls lighting makes, behind protocols tests fake
     DeviceModel.swift, DeviceRegistry.swift, SeirenController.swift, Hex.swift
                              HID model and registry types (see docs/PROTOCOL.md)
   SeirenDSP/         RT-safe C DSP: biquad EQ, noise gate, RNNoise bridge, resampler,
@@ -162,7 +163,7 @@ Sources/
                      DriverInstaller.swift (Seiren FX install), Strings.swift (every user-facing string)
   seiren-probe/      read-only Core Audio diagnostic + the reference swmon IOProc
 Tests/
-  SeirenKitTests/    SeirenKit unit tests, with fake Core Audio and mixer hardware
+  SeirenKitTests/    SeirenKit unit tests, with fake Core Audio, mixer and lighting hardware
   SeirenMacTests/    menu-bar app tests: menu states, strings, driver install, first launch
 Driver/SeirenFX/     the loopback virtual audio devices, Seiren FX and Seiren
                      Stream Mix (AudioServerPlugIn)
