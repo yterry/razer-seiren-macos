@@ -314,6 +314,67 @@ final class RouteProcTests: XCTestCase {
         XCTAssertEqual(seiren_route_first_input_time(), first)
     }
 
+    /// Runs a callback of silence holding one `bad` sample, then a callback of
+    /// 0.25, through the Broadcast EQ, and returns both callbacks' outputs.
+    private func runBadSampleThenSpeech(_ bad: Float, gate: Bool)
+        -> (first: [[Float]], second: [[Float]]) {
+        let frames = 512
+        seiren_dsp_set_gate(gate ? 1 : 0, -50, 48000)
+        let sections = EQCoefficients.sections(.broadcast, sampleRate: 48000)
+        sections.withUnsafeBufferPointer { seiren_dsp_publish($0.baseAddress, Int32(sections.count / 5)) }
+        seiren_dsp_reset()
+        let inputs = bufferList(count: 1, frames: frames, fill: 0)
+        let mic = inputs[0].mData!.assumingMemoryBound(to: Float.self)
+        let outputs = bufferList(count: 2, frames: frames, fill: 0)
+        mic[100] = bad
+        XCTAssertEqual(run(inputs: inputs, outputs: outputs), noErr)
+        let first = [samples(outputs, 0, frames: frames), samples(outputs, 1, frames: frames)]
+        for f in 0..<frames { mic[f] = 0.25 }
+        XCTAssertEqual(run(inputs: inputs, outputs: outputs), noErr)
+        let second = [samples(outputs, 0, frames: frames), samples(outputs, 1, frames: frames)]
+        return (first, second)
+    }
+
+    func testNonFiniteMicSampleCostsNoMoreThanItsOwnBuffer() {
+        let engine = MonitorEngine(deviceNameMatch: "no-such-device-xyzzy", fallbackEnabled: false)
+        defer { engine.shutdown() }
+        engine.level = 0.5
+        gMonitorOutBuffers = 1
+        for gate in [false, true] {
+            let clean = runBadSampleThenSpeech(0, gate: gate)
+            // The preset's high-pass lets through only the start of a constant
+            // input; a closed gate would leave Seiren FX at exactly zero.
+            XCTAssertGreaterThan(clean.second[1].map(abs).max()!, 0.01, "gate \(gate): speech reaches Seiren FX")
+            for bad: Float in [.nan, .infinity, -.infinity] {
+                let label = "\(bad), gate \(gate)"
+                let hit = runBadSampleThenSpeech(bad, gate: gate)
+                for buffer in hit.first + hit.second {
+                    XCTAssertTrue(buffer.allSatisfy(\.isFinite), "\(label): every output sample is finite")
+                }
+                for (buffer, name) in [(0, "headphones"), (1, "Seiren FX")] {
+                    let error = zip(hit.second[buffer], clean.second[buffer]).map { abs($0 - $1) }.max()!
+                    XCTAssertLessThanOrEqual(error, 0.001,
+                                             "\(label): \(name) after the bad buffer match a route that never saw it")
+                }
+            }
+        }
+    }
+
+    func testDirectMonitorTurnsNonFiniteSamplesIntoSilence() {
+        let engine = MonitorEngine(deviceNameMatch: "no-such-device-xyzzy", fallbackEnabled: false)
+        defer { engine.shutdown() }
+        engine.level = 0.5
+        let inputs = bufferList(count: 1, frames: 4, fill: 0.5)
+        let mic = inputs[0].mData!.assumingMemoryBound(to: Float.self)
+        mic[1] = .nan
+        mic[3] = .infinity
+        let outputs = bufferList(count: 1, frames: 4, fill: 0.9)
+        var ts = AudioTimeStamp()
+        XCTAssertEqual(monitorIOProc(0, &ts, inputs.unsafePointer, &ts,
+                                     outputs.unsafeMutablePointer, &ts, nil), noErr)
+        XCTAssertEqual(samples(outputs, 0, frames: 4), [0.25, 0, 0.25, 0])
+    }
+
     func testStandbyZeroesEveryOutputBufferWithoutReadingInput() {
         let inputs = bufferList(count: 1, frames: 16, fill: 0.75)
         let outputs = bufferList(count: 3, frames: 32, fill: 0.5)

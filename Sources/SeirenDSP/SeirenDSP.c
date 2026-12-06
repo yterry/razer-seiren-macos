@@ -76,8 +76,9 @@ static rt_handoff g_eq;
 // allocation on the audio thread.
 static float g_z[SEIREN_DSP_MAX_CHANNELS][SEIREN_DSP_MAX_SECTIONS][2];
 
-// Anything with magnitude below this in the filter state is flushed to zero to
-// dodge subnormal-float CPU spikes during silence.
+// Anything with magnitude below this in the EQ filter state or the gate's
+// envelope and gain is flushed to zero to dodge subnormal-float CPU spikes
+// during silence.
 #define SEIREN_DENORMAL_EPS 1.0e-20f
 
 // A single audio thread publishes maxima. The meter reader can only lower
@@ -580,6 +581,7 @@ void seiren_dsp_gate(float *x, int frames, int channels)
             // Detector envelope: instant attack, smooth release.
             float env = g_gate_env[c];
             env = (a > env) ? a : (a + (env - a) * envRel);
+            if (env < SEIREN_DENORMAL_EPS) env = 0.0f;   // never negative
             g_gate_env[c] = env;
 
             // Target gain: open above threshold; hold open briefly after.
@@ -590,6 +592,9 @@ void seiren_dsp_gate(float *x, int frames, int channels)
 
             float g = g_gate_gain[c];
             g += (target > g ? openCoef : closeCoef) * (target - g);
+            // A closed gate's gain decays toward zero without reaching it;
+            // flush it like the EQ state so it never goes subnormal.
+            if (g < SEIREN_DENORMAL_EPS) g = 0.0f;       // never negative
             g_gate_gain[c] = g;
 
             x[f * channels + c] = s * g;

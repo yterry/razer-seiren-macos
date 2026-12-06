@@ -260,6 +260,19 @@ final class SettingsTests: XCTestCase {
         XCTAssertEqual(Settings(defaults).level, 1)
     }
 
+    func testDamagedLevelReadsAsUnsetAndOutOfRangeLevelIsClamped() throws {
+        let defaults = try makeDefaults()
+
+        defaults.set(Double.nan, forKey: "monitorLevel")
+        XCTAssertNil(Settings(defaults).level)
+        defaults.set(Double.infinity, forKey: "monitorLevel")
+        XCTAssertNil(Settings(defaults).level)
+        defaults.set(7.0, forKey: "monitorLevel")
+        XCTAssertEqual(Settings(defaults).level, 1)
+        defaults.set(-3.0, forKey: "monitorLevel")
+        XCTAssertEqual(Settings(defaults).level, 0)
+    }
+
     func testEQRoundTrips() throws {
         let defaults = try makeDefaults()
         let settings = Settings(defaults)

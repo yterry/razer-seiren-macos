@@ -57,6 +57,13 @@ nonisolated(unsafe) let standbyIOProc: AudioDeviceIOProc = {
     return noErr
 }
 
+/// A microphone sample, or zero if it is NaN or infinite: the magnitude of
+/// either is not below infinity. Bare comparisons, so it is safe on the audio
+/// thread.
+@inline(__always) private func finiteOrZero(_ sample: Float) -> Float {
+    (sample < 0 ? -sample : sample) < .infinity ? sample : 0
+}
+
 /// The RT callback: fan input channel 0 to every output channel, scaled by the
 /// monitor level; zero any trailing/extra output frames so we never emit stale
 /// buffer contents. RT-safe: no allocation, no locks, no runtime calls.
@@ -82,7 +89,7 @@ nonisolated(unsafe) let monitorIOProc: AudioDeviceIOProc = {
     var peak: Float = 0
     var pf = 0
     while pf < srcFrames {
-        let v = s[pf * srcCh]
+        let v = finiteOrZero(s[pf * srcCh])
         let a = v < 0 ? -v : v
         if a > peak { peak = a }
         pf += 1
@@ -99,7 +106,7 @@ nonisolated(unsafe) let monitorIOProc: AudioDeviceIOProc = {
 
         var f = 0
         while f < frames {
-            let sample = s[f * srcCh] * level   // mic = input channel 0
+            let sample = finiteOrZero(s[f * srcCh]) * level   // mic = input channel 0
             var c = 0
             while c < dstCh { d[f * dstCh + c] = sample; c += 1 }
             f += 1
@@ -152,11 +159,12 @@ nonisolated(unsafe) let routeIOProc: AudioDeviceIOProc = {
 
     // Shared front of the chain: mic channel 0 → gate (gate is zero-latency).
     // The raw-input peak is tracked here, before any processing, so the probe
-    // can tell "mic is silent / muted" from "gate closed".
+    // can tell "mic is silent / muted" from "gate closed". A NaN or infinite
+    // sample enters as silence, so it cannot stick in the gate or EQ state.
     var peak: Float = 0
     var f = 0
     while f < frames {
-        let v = mic[f * micCh]
+        let v = finiteOrZero(mic[f * micCh])
         fxBuf[f] = v
         let a = v < 0 ? -v : v
         if a > peak { peak = a }
@@ -378,10 +386,12 @@ public final class MonitorEngine {
     }
 
     /// Monitor gain, 0...1. Applied live to the RT proc and (by the app)
-    /// persisted. Setting it is cheap and safe at any time.
+    /// persisted. Setting it is cheap and safe at any time. A NaN or infinite
+    /// value is ignored.
     public var level: Float {
         get { seiren_route_monitor_level() }
         set {
+            guard newValue.isFinite else { return }
             let clamped = min(max(newValue, 0), 1)
             guard clamped != level else { return }
             seiren_route_set_monitor_level(clamped)

@@ -110,6 +110,16 @@ final class MonitorEngineTests: XCTestCase {
         XCTAssertEqual(engine.level, 0.42, accuracy: 0.0001)
     }
 
+    func testLevelIgnoresValuesThatAreNotFinite() {
+        let engine = makeEngine()
+        defer { engine.shutdown() }
+        engine.level = 0.42
+        for bad: Float in [.nan, .infinity, -.infinity] {
+            engine.level = bad
+            XCTAssertEqual(engine.level, 0.42, "setting \(bad) keeps the current level")
+        }
+    }
+
     func testModeRawValuesRoundTrip() {
         // The app persists Mode.rawValue in UserDefaults — keep it stable.
         for m in [MonitorEngine.Mode.off, .always, .auto] {
