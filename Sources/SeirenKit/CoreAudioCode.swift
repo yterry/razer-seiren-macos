@@ -22,4 +22,11 @@ public enum CoreAudioCode {
         }
         return "Core Audio error \(characters) (\(status))"
     }
+
+    /// The status of an `AudioDeviceCreateIOProcID` call. Core Audio can
+    /// report success without an IOProc, which counts as
+    /// `kAudioHardwareUnspecifiedError` so the failure is not reported as 0.
+    public static func createIOProcStatus(_ status: OSStatus, procID: AudioDeviceIOProcID?) -> OSStatus {
+        status == noErr && procID == nil ? kAudioHardwareUnspecifiedError : status
+    }
 }

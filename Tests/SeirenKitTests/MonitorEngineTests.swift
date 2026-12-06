@@ -210,6 +210,21 @@ final class MonitorEngineTests: XCTestCase {
                                    otherInputsSupported: otherInputsSupported)
     }
 
+    func testLiveSelectionSkipsADeadSeirenForALiveBuiltInMicrophone() {
+        let seiren = mic(1, "Razer Seiren Mini"), builtIn = mic(2, "Mac mic", builtIn: true)
+        func select(alive: Set<AudioObjectID>) -> (source: MonitorEngine.Source?, unready: MonitorEngine.Source?) {
+            MonitorEngine.selectLiveSource(from: [seiren, builtIn], preference: .automatic,
+                                           defaultInputUID: nil, match: "seiren", fxInstalled: true,
+                                           otherInputsSupported: true, isAlive: { alive.contains($0) })
+        }
+        let seirenDead = select(alive: [builtIn.id])
+        XCTAssertEqual(seirenDead.source?.device, builtIn)
+        XCTAssertEqual(seirenDead.unready?.device, seiren)
+        let allAlive = select(alive: [seiren.id, builtIn.id])
+        XCTAssertEqual(allAlive.source?.device, seiren)
+        XCTAssertNil(allAlive.unready)
+    }
+
     func testAutomaticUsesSeirenBeforeDefaultOrBuiltIn() {
         let builtIn = mic(1, "Mac mic", builtIn: true)
         let seiren = mic(2, "Razer Seiren Mini")

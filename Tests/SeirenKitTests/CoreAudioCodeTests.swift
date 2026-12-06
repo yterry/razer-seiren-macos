@@ -27,6 +27,14 @@ final class CoreAudioCodeTests: XCTestCase {
         XCTAssertEqual(CoreAudioCode.errorDescription(0), "Core Audio error 0")
     }
 
+    func testCreatingAnIOProcSucceedsOnlyWithAnIOProc() {
+        let proc: AudioDeviceIOProcID = { _, _, _, _, _, _, _ in noErr }
+        XCTAssertEqual(CoreAudioCode.createIOProcStatus(noErr, procID: nil), kAudioHardwareUnspecifiedError)
+        XCTAssertEqual(CoreAudioCode.createIOProcStatus(kAudioHardwareBadDeviceError, procID: nil),
+                       kAudioHardwareBadDeviceError)
+        XCTAssertEqual(CoreAudioCode.createIOProcStatus(noErr, procID: proc), noErr)
+    }
+
     func testOneUnprintableByteRulesOutTheFourCharacterForm() {
         XCTAssertEqual(CoreAudioCode.fourCharacters(0x6C70_636D), "'lpcm'")
         XCTAssertNil(CoreAudioCode.fourCharacters(0x6C70_637F))

@@ -726,21 +726,15 @@ public final class MonitorEngine {
                 InputDevice(uid: $0.uid, name: $0.name, isSeiren: $0.isSeiren(match: deviceNameMatch))
             }
         let defaultUID = hardware.defaultInputDevice().flatMap { hardware.deviceUID($0) }
-        func preferredSource(from inputs: [Candidate]) -> Source? {
-            Self.selectSource(from: inputs, preference: inputPreference,
-                              defaultInputUID: defaultUID, match: deviceNameMatch,
-                              fxInstalled: fxOutput != nil && fallbackEnabled,
-                              otherInputsSupported: otherInputsSupported)
-        }
-        var source = preferredSource(from: inputs)
+        let selection = Self.selectLiveSource(from: inputs, preference: inputPreference,
+                                              defaultInputUID: defaultUID, match: deviceNameMatch,
+                                              fxInstalled: fxOutput != nil && fallbackEnabled,
+                                              otherInputsSupported: otherInputsSupported,
+                                              isAlive: { hardware.isAlive($0) })
+        let source = selection.source
         // A listed microphone that is not ready yet gets no event when it
         // becomes ready, so the poll checks it again.
-        var waitingForUnreadyInput = false
-        if let first = source, !hardware.isAlive(first.device.id) {
-            let liveInputs = inputs.filter { $0.id != first.device.id && hardware.isAlive($0.id) }
-            source = preferredSource(from: liveInputs)
-            waitingForUnreadyInput = mode != .off
-        }
+        let waitingForUnreadyInput = selection.unready != nil && mode != .off
         selectedSource = source
         updateSourceOutputListener(device: source?.device.id)
         activeSource = mode == .off ? nil : source.map {
@@ -841,7 +835,7 @@ public final class MonitorEngine {
         }
         let (created, createdID) = hardware.createIOProc(on: device.id, standbyIOProc)
         guard created == noErr, let pid = createdID else {
-            let status = created == noErr ? kAudioHardwareUnspecifiedError : created
+            let status = CoreAudioCode.createIOProcStatus(created, procID: createdID)
             logStandbyFailure("start failed: create IOProc status=\(status)", uid: device.uid)
             return
         }
@@ -1022,7 +1016,7 @@ public final class MonitorEngine {
 
         let (created, createdID) = hardware.createIOProc(on: agg, routeIOProc)
         guard created == noErr, let pid = createdID else {
-            let status = created == noErr ? kAudioHardwareUnspecifiedError : created
+            let status = CoreAudioCode.createIOProcStatus(created, procID: createdID)
             if logsFailure {
                 EventLog.shared.log(category: .route, message: "start failed: create IOProc status=\(status) " +
                     "createAggregate=\(aggregateMS) ms")
@@ -1098,7 +1092,7 @@ public final class MonitorEngine {
 
         let (created, createdID) = hardware.createIOProc(on: source, monitorIOProc)
         guard created == noErr, let pid = createdID else {
-            let status = created == noErr ? kAudioHardwareUnspecifiedError : created
+            let status = CoreAudioCode.createIOProcStatus(created, procID: createdID)
             state = .failed(status)
             EventLog.shared.log(category: .route, message: "direct start failed: create IOProc status=\(status)")
             return nil
@@ -1512,6 +1506,24 @@ public final class MonitorEngine {
         let fallback = eligible.first { $0.uid == defaultInputUID }
             ?? eligible.first(where: \.isBuiltIn) ?? eligible.first(where: \.isMicrophone)
         return fallback.map { Source(device: $0, isSeiren: false) }
+    }
+
+    /// `selectSource`, and when its choice is listed but not alive,
+    /// `selectSource` again among the other inputs that are alive. `unready`
+    /// is the first choice when it was passed over for not being alive.
+    nonisolated package static func selectLiveSource(
+        from candidates: [Candidate], preference: InputPreference,
+        defaultInputUID: String?, match: String, fxInstalled: Bool, otherInputsSupported: Bool,
+        isAlive: (AudioObjectID) -> Bool
+    ) -> (source: Source?, unready: Source?) {
+        func select(from inputs: [Candidate]) -> Source? {
+            selectSource(from: inputs, preference: preference, defaultInputUID: defaultInputUID,
+                         match: match, fxInstalled: fxInstalled, otherInputsSupported: otherInputsSupported)
+        }
+        let choice = select(from: candidates)
+        guard let first = choice, !isAlive(first.device.id) else { return (choice, nil) }
+        let liveInputs = candidates.filter { $0.id != first.device.id && isAlive($0.id) }
+        return (select(from: liveInputs), first)
     }
 
     struct RouteIdentity: Equatable {
