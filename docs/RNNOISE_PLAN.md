@@ -1,6 +1,19 @@
 # Plan: Opt-in RNNoise "Studio Denoise" mode for seiren-mac
 
-**Status:** implementation-ready. OFF by default. RT-safe. No build step. MIT-bundle-compatible.
+> **Status: historical.**
+> This plan records the design as it was written before the 1.0.0 release, first committed on 2026-06-21, and is not kept up to date.
+> Studio Denoise shipped; the [README](../README.md#noise-suppression) describes how it behaves today.
+> What shipped differently:
+>
+> - **Signed releases.** Releases are signed with a Developer ID and notarized by Apple, starting with v1.1.0.
+> - **EQ and noise suppression reach other apps through Seiren FX**, the bundled virtual audio device.
+>   Studio Denoise runs only on what apps record from Seiren FX; the headphone monitor gets the gate and EQ without it, so it stays low-latency.
+>   This plan runs Studio in the one chain that both hear.
+> - **Lighting shipped** for the V3 Pro's Chroma ring ([`PROTOCOL.md` §5](PROTOCOL.md#5-lighting-razer-device25-chroma---confirmed-from-synapses-own-code)).
+> - **Planned and never created:** `Sources/SeirenKit/StudioNS.swift` and the function-pointer table of §3.4 (`seiren_studio_vtable`, `seiren_dsp_install_studio`).
+>   `SeirenDSP` depends on `RNNoise` directly in `Package.swift` and calls `rnnoise_create` and `rnnoise_process_frame` itself.
+
+**Original status:** implementation-ready. OFF by default. RT-safe. No build step. MIT-bundle-compatible.
 
 A naming decision drove much of this plan: the EQ preset list already contains a preset literally named **"Studio"** (`Sources/SeirenKit/EQEngine.swift:61`). To avoid two user-facing "Studio" concepts, the RNNoise NS mode is labeled **"Studio Denoise"** in the UI, and the enum case is `NoiseSuppression.studio` (an EQ-preset name vs. an NS enum case never collide in code, only in the menu — which the distinct label fixes).
 

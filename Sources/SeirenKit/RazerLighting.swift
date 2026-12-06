@@ -11,7 +11,7 @@ import Foundation
 ///    `RazerLightingTests`).
 ///  - The Chroma command headers and argument layouts come from Synapse 4's own
 ///    lighting-engine JavaScript (`rzDevice25AudioCamyT3V2`, v0.0.340), which
-///    is publicly served from apps.razer.com. See docs/PROTOCOL.md §6.
+///    is publicly served from apps.razer.com. See docs/PROTOCOL.md §5.2.
 ///
 /// The wire format is the classic Razer control report (the same family
 /// openrazer documents for keyboards/mice), sized to 64 bytes:
@@ -153,7 +153,7 @@ public struct RGB: Equatable, Sendable {
 /// `RazerReport`; the caller supplies the rolling transaction id.
 ///
 /// Header constants are `[data size, command class, command id]`, verbatim from
-/// Synapse's command table (docs/PROTOCOL.md §6.2).
+/// Synapse's command table (docs/PROTOCOL.md §5.2).
 public enum RazerCommand {
 
     // MARK: Device class (0x00)

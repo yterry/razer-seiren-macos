@@ -3,7 +3,8 @@ import Foundation
 import IOKit.hid
 import SeirenKit
 
-// seiren-probe — read-only CoreAudio dump of a Razer Seiren's controls.
+// seiren-probe — CoreAudio dump of a Razer Seiren's controls (read-only with no
+// arguments; the `monitor on|off|hold` and lighting write commands change the mic).
 //
 // We learned the V3 Pro's headphone "mic monitor / sidetone" is a USB-Audio
 // Class control (a Feature-Unit volume + mute), NOT a vendor HID feature
@@ -19,7 +20,7 @@ import SeirenKit
 // `startup --no-fx` needs the app quit (it would start its own route when the
 // probe records the mic); run `startup --fx-only` with the app running in Auto.
 //
-// Lighting uses the vendor HID channel (see docs/PROTOCOL.md §6). The terminal
+// Lighting uses the vendor HID channel (see docs/PROTOCOL.md §5). The terminal
 // app needs Privacy → Input Monitoring the first time.
 
 // MARK: - helpers
@@ -920,7 +921,7 @@ func runProcMon() {
 // MARK: - lighting (vendor HID)
 
 /// Drive the Seiren's Chroma lighting over the vendor HID channel. The protocol
-/// was recovered from Synapse 4's own lighting engine (docs/PROTOCOL.md §6);
+/// was recovered from Synapse 4's own lighting engine (docs/PROTOCOL.md §5);
 /// `lighting` with no arguments runs only read commands.
 func runLighting(_ command: ProbeCommand.LightingCommand) {
     // `scan` never opens a device (no TCC needed): list every Razer HID

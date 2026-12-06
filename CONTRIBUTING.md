@@ -44,7 +44,7 @@ So the most useful thing you can do is **tell us your model works** (or doesn't)
 
 ### When a model needs more than the name match
 
-Two realistic cases, both small:
+Three realistic cases, all small:
 
 - **Name doesn't contain "seiren"** (some Razer mics are branded differently). Fix
   is a one-liner: broaden the match or let the app accept a user-supplied match
@@ -71,6 +71,10 @@ none of it. Two fields matter:
   flip it on for a model just because it has an LED: the V3 Mini's HID channel
   has the same report shape on a different usage page (`0xFF07`) and has never
   been exercised - see [`docs/PROTOCOL.md`](docs/PROTOCOL.md) §1.1.
+
+The `commands` object (`monitorOn`, `monitorOff` and `handshake`) holds captured HID command bytes, in the format [`docs/PROTOCOL.md`](docs/PROTOCOL.md) §3 describes.
+The app never sends them: monitoring is software, and no code creates the `SeirenController` that would send them.
+The fields are kept for a future path that turns on the mic's hardware sidetone, so leave them `null` unless you have captured the bytes.
 
 See [`docs/PROTOCOL.md`](docs/PROTOCOL.md) and
 [`docs/HARDWARE_SIDETONE.md`](docs/HARDWARE_SIDETONE.md) for why monitoring lives
@@ -147,6 +151,9 @@ Sources/
     CrashReportFinder.swift  finds the report macOS wrote after the app crashed
     DriverCheck.swift        the Seiren FX devices `seiren-probe driver-check` expects
     CoreAudioCode.swift      Core Audio error codes as readable text
+    DriverInstallation.swift copies Seiren FX into place behind the admin prompt, checks its signature, removes it
+    RouteProbeReport.swift   the text `seiren-probe route` prints, as a function tests can check
+    ProbeArguments.swift     the commands `seiren-probe` accepts, how it parses them, and its help text
     LightingController.swift, RazerLighting.swift
                              Chroma lighting over the mic's vendor HID channel
     LightingHardware.swift   the HID device and hotplug calls lighting makes, behind protocols tests fake
@@ -155,13 +162,16 @@ Sources/
   SeirenDSP/         RT-safe C DSP: biquad EQ, noise gate, RNNoise bridge, resampler,
                      stream mix bus (gain ramps + limiter)
   RNNoise/           vendored xiph/rnnoise (BSD-3) — the "Studio" denoiser
-  seiren-mac/        the menu-bar agent (main.swift + AppDelegate): 🎙 menu —
-                     modes, Level, Input ▸, Voice ▸ (EQ + noise suppression),
-                     Stream Mixer ▸, Seiren FX install
+  seiren-mac/        the menu-bar agent (main.swift + AppDelegate.swift): 🎙 menu —
+                     modes, Volume, Input ▸, Voice ▸ (EQ + noise suppression, Seiren FX install),
+                     Stream Mixer ▸, Lighting ▸, Launch at Login
                      AppDelegate+{Voice,Mixer,Lighting,Driver,LaunchAtLogin,Diagnostics,FirstLaunch}.swift, MixerChannelView.swift, PercentSlider.swift
                      LevelMeterView.swift (the Seiren FX level bar under the status line)
-                     DriverInstaller.swift (Seiren FX install), Strings.swift (every user-facing string)
-  seiren-probe/      read-only Core Audio diagnostic + the reference swmon IOProc
+                     DriverInstaller.swift (Seiren FX install), Strings.swift (the app's menu and dialog
+                     text, mirrored in Resources/en.lproj/Localizable.strings)
+  seiren-probe/      Core Audio and HID diagnostic + the reference swmon IOProc; read-only with no
+                     arguments, but `monitor on|off|hold` change the mic's hardware play-through,
+                     and `lighting` with any argument except `info` or `scan` writes the mic's lighting
 Tests/
   SeirenKitTests/    SeirenKit unit tests, with fake Core Audio, mixer and lighting hardware
   SeirenMacTests/    menu-bar app tests: menu states, strings, driver install, first launch
@@ -169,10 +179,15 @@ Driver/SeirenFX/     the loopback virtual audio devices, Seiren FX and Seiren
                      Stream Mix (AudioServerPlugIn)
 docs/
   HARDWARE_SIDETONE.md  why hardware sidetone isn't reachable on macOS
-  PROTOCOL.md           device topology + the (EQ/DSP) HID protocol notes
-  CREATOR_DESIGN.md     the design document for the creator features
-  RNNOISE_PLAN.md       the plan behind Studio Denoise
+  PROTOCOL.md           device topology, the HID protocol notes and the lighting protocol
+  CREATOR_DESIGN.md     the original design for the creator features (historical; see its status note)
+  RNNOISE_PLAN.md       the plan behind Studio Denoise (historical; see its status note)
 devices/             example/contributed device metadata (data, not code)
+Resources/           the app icon and en.lproj (Localizable.strings, InfoPlist.strings),
+                     which scripts/package.sh puts into Seiren.app
+scripts/             build, install and test the Seiren FX driver; package, notarize, verify and
+                     checksum releases; write release notes; the tests `make test` runs for them
+packaging/           a pointer to the Homebrew tap, which holds the cask
 ```
 
 Supporting another Seiren is **usually zero code** - the name match catches it.
@@ -196,6 +211,9 @@ See [How support for other Seiren / Razer mics works](#how-support-for-other-sei
 - **Clean teardown.** Every `AudioDeviceCreateIOProcID` is paired with
   `AudioDeviceStop` + `AudioDeviceDestroyIOProcID`. Every property listener you
   add, you remove.
+- **New user-facing text in the app goes in `Strings.swift`.**
+  Add it as an `NSLocalizedString` with an English `value`, then add the same key and value to `Resources/en.lproj/Localizable.strings`.
+  `LocalizableStringsTests` fails when the two files differ.
 - **Don't fuzz HID bytes against hardware.** If you do work on the EQ/DSP HID path,
   only replay captured commands — a stray command class could hit a firmware/DFU
   path. Don't commit raw `.pcap`/`.pcapng` dumps (they're git-ignored); commit
