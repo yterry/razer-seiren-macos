@@ -137,9 +137,14 @@ public final class Settings {
         defaults.object(forKey: Key.updateCheck) == nil ? true : defaults.bool(forKey: Key.updateCheck)
     }
 
-    /// Persisted monitor level, or nil if the user never set one.
+    /// Persisted monitor level clamped to 0...1, or nil if the user never set
+    /// one or the stored value is not finite.
     public var level: Float? {
-        get { defaults.object(forKey: Key.level) == nil ? nil : Float(defaults.double(forKey: Key.level)) }
+        get {
+            guard defaults.object(forKey: Key.level) != nil else { return nil }
+            let stored = defaults.double(forKey: Key.level)
+            return stored.isFinite ? Float(min(max(stored, 0), 1)) : nil
+        }
         set { if let v = newValue { defaults.set(Double(v), forKey: Key.level) } }
     }
 

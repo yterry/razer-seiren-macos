@@ -391,6 +391,14 @@ final class EQEngineTests: XCTestCase {
         XCTAssertLessThan(gateConstant(0.001, blocks: 375).last ?? 1, 0.0001, "closed a second later")
     }
 
+    func testClosedGateSettlesToExactZeroInsteadOfSubnormalValues() {
+        seiren_dsp_reset()
+        seiren_dsp_set_gate(1, -50, Float(fs))
+        _ = gateConstant(0.3, blocks: 48)
+        // 20 s of room noise below the threshold: 7500 blocks of 128 frames at 48 kHz.
+        XCTAssertEqual(gateConstant(0.001, blocks: 7500), [Float](repeating: 0, count: 128))
+    }
+
     /// The mono EQ (state bank 1, used by the broadcast branch) must match the
     /// proven interleaved EQ (bank 0) sample-for-sample on the same input — the
     /// split monitor/broadcast routing relies on the two banks being identical.

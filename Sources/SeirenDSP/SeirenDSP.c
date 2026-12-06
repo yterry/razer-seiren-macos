@@ -580,6 +580,7 @@ void seiren_dsp_gate(float *x, int frames, int channels)
             // Detector envelope: instant attack, smooth release.
             float env = g_gate_env[c];
             env = (a > env) ? a : (a + (env - a) * envRel);
+            if (env < SEIREN_DENORMAL_EPS) env = 0.0f;   // never negative
             g_gate_env[c] = env;
 
             // Target gain: open above threshold; hold open briefly after.
@@ -590,6 +591,9 @@ void seiren_dsp_gate(float *x, int frames, int channels)
 
             float g = g_gate_gain[c];
             g += (target > g ? openCoef : closeCoef) * (target - g);
+            // A closed gate's gain decays toward zero without reaching it;
+            // flush it like the EQ state so it never goes subnormal.
+            if (g < SEIREN_DENORMAL_EPS) g = 0.0f;       // never negative
             g_gate_gain[c] = g;
 
             x[f * channels + c] = s * g;
