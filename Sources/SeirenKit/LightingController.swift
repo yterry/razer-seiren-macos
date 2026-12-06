@@ -66,8 +66,11 @@ public final class LightingSession {
     }
 
     /// The same session over any `LightingHIDDevice`. Tests pass a fake.
-    package init(device: any LightingHIDDevice) throws {
+    /// `framing` is one this device has already answered: the session then
+    /// starts calibrated and sends every command with it alone.
+    package init(device: any LightingHIDDevice, framing: Framing? = nil) throws {
         self.device = device
+        self.framing = framing
         let r = device.open()
         guard r == kIOReturnSuccess || r == kIOReturnExclusiveAccess else {
             throw r == kIOReturnNotPermitted
@@ -300,6 +303,12 @@ public struct LightingState: Equatable, Sendable {
 /// `@MainActor` is the real confinement, not a convenience: the IOHIDManager
 /// is scheduled on the main run loop, so its C hotplug callbacks arrive on
 /// the main thread and re-enter the actor via `assumeIsolated`.
+///
+/// The exchange with the device is the one part that leaves the main actor.
+/// A silent device takes over half a second to give up on, so `apply` and
+/// `reassert` return at once and the exchange runs on a serial queue. Its
+/// result comes back to the main actor, which then updates `lastError` and
+/// tells the delegate.
 @MainActor
 public final class LightingController {
     public weak var delegate: LightingControllerDelegate?
@@ -321,16 +330,37 @@ public final class LightingController {
     private let models: [DeviceModel]
     /// Vendor usage pages of the Chroma-capable models (the send path).
     private let usagePages: Set<Int>
-    private var currentDevice: (any LightingHIDDevice)?
-    /// Every attached HID collection that belongs to a registry model. One mic
-    /// can surface as several IOHIDDevices (macOS may split its top-level
-    /// collections), so `attachedModel` is derived from what remains rather
-    /// than cleared on the first removal.
-    private var attachedDevices: [any LightingHIDDevice] = []
+    private var currentDevice: (any LightingHIDDevice)? {
+        didSet { if currentDevice !== oldValue { framing = nil } }
+    }
+    /// Every attached HID collection that belongs to a registry model, with
+    /// that model. One mic can surface as several IOHIDDevices (macOS may
+    /// split its top-level collections), so `attachedModel` is derived from
+    /// what remains rather than cleared on the first removal. The model is
+    /// kept so that nothing asks the device for it again while an exchange
+    /// is using the device.
+    private var attachedDevices: [(device: any LightingHIDDevice, model: DeviceModel)] = []
     /// Monotonic token: a newer apply()/reassert() invalidates any retry chain
     /// still scheduled by an older reassert, so stale retries can't overwrite
     /// a fresher user choice or pile up after repeated wakes.
     private var assertGeneration = 0
+    /// Every exchange with a device runs here, one at a time, so the main
+    /// thread never waits for a reply and two changes never talk to the
+    /// device at once.
+    private let exchangeQueue = DispatchQueue(label: "SeirenKit.LightingController.exchange")
+    /// True from handing an exchange to `exchangeQueue` until its result is
+    /// back on the main actor.
+    private var exchangeInFlight = false
+    /// A change was asked for while an exchange was in flight. One more
+    /// exchange follows it, with the state desired by then, so the device
+    /// ends in the latest state and a change that never started is not sent.
+    private var assertQueued = false
+    /// What to run after the queued exchange: the next step of the `reassert`
+    /// retry chain that asked for it.
+    private var queuedCompletion: (@MainActor @Sendable () -> Void)?
+    /// The framing `currentDevice` last answered. Later exchanges send every
+    /// command with it alone. Nil until the device has answered once.
+    private var framing: LightingSession.Framing?
 
     public convenience init(models: [DeviceModel] = DeviceRegistry.all()) {
         self.init(models: models, hid: IOKitLightingManager())
@@ -378,13 +408,14 @@ public final class LightingController {
     private func attemptReassert(remaining: Int, interval: TimeInterval,
                                  generation: Int) {
         guard generation == assertGeneration else { return }  // superseded
-        assertDesiredState()
-        guard let error = lastError, Self.isTransient(error), remaining > 1
-        else { return }
-        Task { [weak self] in
-            try? await Task.sleep(for: .seconds(interval))
-            self?.attemptReassert(remaining: remaining - 1, interval: interval,
-                                  generation: generation)
+        assertDesiredState { [weak self] in
+            guard let self, let error = self.lastError, Self.isTransient(error), remaining > 1
+            else { return }
+            Task { [weak self] in
+                try? await Task.sleep(for: .seconds(interval))
+                self?.attemptReassert(remaining: remaining - 1, interval: interval,
+                                      generation: generation)
+            }
         }
     }
 
@@ -401,7 +432,7 @@ public final class LightingController {
     private func attached(_ device: any LightingHIDDevice) {
         guard let model = Self.model(of: device, in: models)
         else { return }   // some other Razer device (keyboard/mouse) - ignore
-        attachedDevices.append(device)
+        attachedDevices.append((device, model))
         // Only a Chroma-capable model's vendor-channel collection is ever
         // opened or written to. Each top-level HID collection arrives as its
         // own device; only the Razer vendor-channel one takes control reports.
@@ -418,7 +449,7 @@ public final class LightingController {
     }
 
     private func removed(_ device: any LightingHIDDevice) {
-        guard let index = attachedDevices.firstIndex(where: { $0 === device })
+        guard let index = attachedDevices.firstIndex(where: { $0.device === device })
         else { return }
         attachedDevices.remove(at: index)
         if device === currentDevice {
@@ -438,15 +469,59 @@ public final class LightingController {
     /// Re-derive `attachedModel`: the Chroma device we hold wins; otherwise the
     /// most recently attached registry collection still present.
     private func refreshAttachedModel() {
-        let anchor = currentDevice ?? attachedDevices.last
-        attachedModel = anchor.flatMap { Self.model(of: $0, in: models) }
+        let anchor = attachedDevices.last { $0.device === currentDevice } ?? attachedDevices.last
+        attachedModel = anchor?.model
     }
 
-    private func assertDesiredState() {
+    /// Send the desired state to the attached device, without waiting for it.
+    /// The exchange runs on `exchangeQueue`. When it ends, the main actor
+    /// records the result in `lastError`, tells the delegate, and then runs
+    /// `completion`. With no device attached all of that happens before this
+    /// returns. While another exchange is in flight, this one is queued behind
+    /// it, and a newer request takes the place of a queued one.
+    private func assertDesiredState(then completion: (@MainActor @Sendable () -> Void)? = nil) {
         guard let state = desiredState else { return }
-        guard let device = currentDevice else { lastError = .noDevice; notify(); return }
+        guard !exchangeInFlight else {
+            assertQueued = true
+            // A request without a completion, from `apply` or an attach,
+            // keeps the one already queued. An attach must not end the retry
+            // chain, and after an `apply` the chain finds itself superseded.
+            queuedCompletion = completion ?? queuedCompletion
+            return
+        }
+        guard let device = currentDevice else {
+            lastError = .noDevice
+            notify()
+            completion?()
+            return
+        }
+        exchangeInFlight = true
+        exchangeQueue.async { [weak self, framing] in
+            let outcome = Self.exchange(state, with: device, framing: framing)
+            Task { @MainActor in
+                self?.exchangeFinished(outcome, with: device, then: completion)
+            }
+        }
+    }
+
+    /// What one exchange ended with: its error, if any, and the framing the
+    /// device answered, if it answered.
+    private struct ExchangeOutcome: Sendable {
+        var error: LightingError?
+        var framing: LightingSession.Framing?
+    }
+
+    /// Open the device and send `state` to it. Blocks until the device has
+    /// answered or the session gives up, so it runs on `exchangeQueue`.
+    private nonisolated static func exchange(_ state: LightingState, with device: any LightingHIDDevice,
+                                             framing: LightingSession.Framing?) -> ExchangeOutcome {
+        let session: LightingSession
         do {
-            let session = try LightingSession(device: device)
+            session = try LightingSession(device: device, framing: framing)
+        } catch {
+            return ExchangeOutcome(error: error as? LightingError ?? .noReply, framing: framing)
+        }
+        do {
             // Effect first - it is the visible change; a brightness hiccup
             // afterwards must not leave the ring stuck in the previous effect.
             switch state.effect {
@@ -458,13 +533,25 @@ public final class LightingController {
                 try session.setEffect(state.effect)
             }
             try session.setBrightness(percent: state.brightnessPercent)
-            lastError = nil
-        } catch let e as LightingError {
-            lastError = e
+            return ExchangeOutcome(error: nil, framing: session.framing)
         } catch {
-            lastError = .noReply
+            return ExchangeOutcome(error: error as? LightingError ?? .noReply, framing: session.framing)
         }
+    }
+
+    private func exchangeFinished(_ outcome: ExchangeOutcome, with device: any LightingHIDDevice,
+                                  then completion: (@MainActor @Sendable () -> Void)?) {
+        exchangeInFlight = false
+        if device === currentDevice { framing = outcome.framing }
+        lastError = outcome.error
         notify()
+        completion?()
+        if assertQueued {
+            assertQueued = false
+            let queued = queuedCompletion
+            queuedCompletion = nil
+            assertDesiredState(then: queued)
+        }
     }
 
     private func notify() { delegate?.lightingControllerDidChange(self) }

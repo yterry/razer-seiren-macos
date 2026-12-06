@@ -5,7 +5,8 @@ import IOKit
 /// Hardware-free behavior of the lighting send path and the app-level
 /// controller: framing calibration, reply polling and errors on a
 /// `FakeLightingDevice`, hotplug through a `FakeLightingManager`, state
-/// bookkeeping, the wake-time `reassert()` contract, and its retry policy.
+/// bookkeeping, exchanges that leave the main actor free, the wake-time
+/// `reassert()` contract, and its retry policy.
 ///
 /// No test opens a HID device. The tests on the real `LightingController()`
 /// never call `start()`, so no IOKit callbacks can fire and `.noDevice`
@@ -16,7 +17,44 @@ final class LightingControllerTests: XCTestCase {
 
     private final class Recorder: LightingControllerDelegate {
         var changes = 0
-        func lightingControllerDidChange(_ controller: LightingController) { changes += 1 }
+        var onChange: (() -> Void)?
+        func lightingControllerDidChange(_ controller: LightingController) {
+            changes += 1
+            onChange?()
+        }
+    }
+
+    /// Let the main actor run until the delegate has been told `total` times.
+    private func waitForChanges(_ total: Int, on recorder: Recorder) async {
+        guard recorder.changes < total else { return }
+        let told = expectation(description: "the delegate is told \(total) times")
+        recorder.onChange = { [unowned recorder] in
+            if recorder.changes == total { told.fulfill() }
+        }
+        await fulfillment(of: [told], timeout: 5)
+        recorder.onChange = nil
+    }
+
+    /// Apply `state` and let the main actor run until its result is in.
+    /// Exchanges run one at a time and in order, so every exchange asked for
+    /// earlier has ended by then too.
+    private func applyAndSettle(_ state: LightingState, to controller: LightingController,
+                                _ recorder: Recorder) async {
+        let told = recorder.changes
+        controller.apply(state)
+        await waitForChanges(told + 1, on: recorder)
+    }
+
+    /// A started controller on a fake manager with `device` attached.
+    private func controller(attaching device: FakeLightingDevice)
+        -> (controller: LightingController, hid: FakeLightingManager, recorder: Recorder) {
+        let hid = FakeLightingManager()
+        let controller = LightingController(hid: hid)
+        let recorder = Recorder()
+        controller.delegate = recorder
+        controller.start()
+        hid.attach(device)
+        return (controller, hid, recorder)
     }
 
     func testApplyWithoutDeviceRemembersStateAndReportsNoDevice() {
@@ -244,7 +282,7 @@ final class LightingControllerTests: XCTestCase {
 
     // MARK: Controller on a fake manager
 
-    func testAttachingChromaDeviceAppliesTheDesiredState() throws {
+    func testAttachingChromaDeviceAppliesTheDesiredState() async {
         let hid = FakeLightingManager()
         let controller = LightingController(hid: hid)
         let recorder = Recorder()
@@ -258,12 +296,15 @@ final class LightingControllerTests: XCTestCase {
 
         XCTAssertTrue(controller.deviceConnected)
         XCTAssertEqual(controller.attachedModel?.pid, 0x058E)
+        // Told of the missing device, of the attach, and of the exchange's result.
+        await waitForChanges(3, on: recorder)
         XCTAssertNil(controller.lastError)
-        XCTAssertEqual(device.sends.count, 2)
-        XCTAssertEqual(device.sends[0].body,
-                       expectedBody(device.sends[0]) { RazerCommand.setEffect(.static, colors: [self.green], txn: $0) })
-        XCTAssertEqual(device.sends[1].body,
-                       expectedBody(device.sends[1]) { RazerCommand.setBrightness(percent: 80, txn: $0) })
+        let sends = device.sends
+        guard sends.count == 2 else { return XCTFail("expected 2 sends, got \(sends.count)") }
+        XCTAssertEqual(sends[0].body,
+                       expectedBody(sends[0]) { RazerCommand.setEffect(.static, colors: [self.green], txn: $0) })
+        XCTAssertEqual(sends[1].body,
+                       expectedBody(sends[1]) { RazerCommand.setBrightness(percent: 80, txn: $0) })
 
         let changes = recorder.changes
         hid.remove(device)
@@ -275,31 +316,188 @@ final class LightingControllerTests: XCTestCase {
                        "the choice survives the unplug for the next attach")
     }
 
-    func testAttachWithoutDesiredStateSendsNothing() {
-        let hid = FakeLightingManager()
-        let controller = LightingController(hid: hid)
-        controller.start()
-
+    func testWithoutADesiredStateNothingIsSent() async {
         let device = FakeLightingDevice()
-        hid.attach(device)
+        let (controller, _, recorder) = controller(attaching: device)
+        controller.reassert()
 
         XCTAssertTrue(controller.deviceConnected)
-        XCTAssertEqual(device.openCount, 0, "an unconfigured device is never opened")
-        XCTAssertTrue(device.sends.isEmpty)
         XCTAssertNil(controller.lastError)
+
+        // An exchange started by the attach or the reassert would end before
+        // this one and show up in the counts.
+        await applyAndSettle(LightingState(effect: .spectrum), to: controller, recorder)
+        XCTAssertEqual(device.openCount, 1, "an unconfigured device is never opened")
+        XCTAssertEqual(device.sends.count, 2)
     }
 
-    func testIOErrorOnTheAttachedDeviceReachesLastError() {
-        let hid = FakeLightingManager()
-        let controller = LightingController(hid: hid)
-        controller.start()
+    func testIOErrorOnTheAttachedDeviceReachesLastError() async {
         let device = FakeLightingDevice()
         for framing in allFramings { device.sendFailures[framing] = kIOReturnNoDevice }
-        hid.attach(device)
+        let (controller, _, recorder) = controller(attaching: device)
 
-        controller.apply(LightingState(effect: .spectrum))
+        await applyAndSettle(LightingState(effect: .spectrum), to: controller, recorder)
 
         XCTAssertEqual(controller.lastError, .io(kIOReturnNoDevice))
+    }
+
+    // MARK: Exchanges off the main actor
+
+    /// `change` asks a controller with a desired state to send it to a silent
+    /// device. It must return while the device is still being asked, leave
+    /// the main actor free, and report `.noReply` once the exchange gives up.
+    private func assertReturnsWhileASilentDeviceIsAsked(_ change: (LightingController) -> Void,
+                                                        file: StaticString = #filePath,
+                                                        line: UInt = #line) async {
+        let device = FakeLightingDevice()
+        let (controller, _, recorder) = controller(attaching: device)
+        await applyAndSettle(LightingState(effect: .spectrum), to: controller, recorder)
+        XCTAssertNil(controller.lastError, file: file, line: line)
+        device.reads = [:]
+        device.holdWaits()
+        let told = recorder.changes
+        let waits = device.waits.count
+
+        change(controller)
+
+        XCTAssertEqual(device.waits.count, waits,
+                       "returned after a wait for the device's reply", file: file, line: line)
+        XCTAssertTrue(device.reachesHeldWait(), "no exchange reached the device", file: file, line: line)
+        let other = Task { @MainActor in true }
+        let ranOtherWork = await other.value
+        XCTAssertTrue(ranOtherWork, file: file, line: line)
+        XCTAssertEqual(device.waits.count, waits, file: file, line: line)
+        XCTAssertNil(controller.lastError, "the previous result stays until the new one is in",
+                     file: file, line: line)
+        XCTAssertEqual(recorder.changes, told, file: file, line: line)
+
+        device.releaseWaits()
+        await waitForChanges(told + 1, on: recorder)
+        XCTAssertEqual(controller.lastError, .noReply, file: file, line: line)
+        XCTAssertEqual(recorder.changes, told + 1, file: file, line: line)
+    }
+
+    func testApplyReturnsWhileASilentDeviceIsAsked() async {
+        await assertReturnsWhileASilentDeviceIsAsked {
+            $0.apply(LightingState(effect: .static, color: self.green, brightnessPercent: 80))
+        }
+    }
+
+    func testReassertReturnsWhileASilentDeviceIsAsked() async {
+        await assertReturnsWhileASilentDeviceIsAsked { $0.reassert(attempts: 1) }
+    }
+
+    func testLaterChangesSendEachCommandOnceWithTheFramingTheDeviceAnswered() async {
+        for framing in allFramings {
+            let device = FakeLightingDevice(answering: [framing])
+            let (controller, _, recorder) = controller(attaching: device)
+            await applyAndSettle(LightingState(effect: .spectrum), to: controller, recorder)
+            let probing = device.sends.count
+
+            await applyAndSettle(LightingState(effect: .static, color: green, brightnessPercent: 80),
+                                 to: controller, recorder)
+
+            XCTAssertNil(controller.lastError, "\(framing)")
+            XCTAssertEqual(device.sends.dropFirst(probing).map(\.framing), [framing, framing])
+        }
+    }
+
+    func testFramingIsProbedAgainAfterAReplug() async {
+        let device = FakeLightingDevice(answering: [.bare])
+        let (controller, hid, recorder) = controller(attaching: device)
+        await applyAndSettle(LightingState(effect: .spectrum), to: controller, recorder)
+        XCTAssertEqual(device.sends.map(\.framing), [.prefixed, .bare, .bare])
+
+        hid.remove(device)
+        let told = recorder.changes
+        hid.attach(device)
+        // Told of the attach and of the result of the exchange it starts.
+        await waitForChanges(told + 2, on: recorder)
+
+        XCTAssertNil(controller.lastError)
+        XCTAssertEqual(device.sends.dropFirst(3).map(\.framing), [.prefixed, .bare, .bare])
+    }
+
+    func testChangesMadeWhileOneIsPendingEndInTheLatestAndSkipTheOneBetween() async {
+        let device = FakeLightingDevice()
+        let (controller, _, recorder) = controller(attaching: device)
+        let told = recorder.changes
+        device.holdWaits()
+
+        controller.apply(LightingState(effect: .static, color: green, brightnessPercent: 10))
+        XCTAssertTrue(device.reachesHeldWait())
+        controller.apply(LightingState(effect: .breathing, color: green, brightnessPercent: 20))
+        controller.apply(LightingState(effect: .spectrum, brightnessPercent: 30))
+        device.releaseWaits()
+        // Told of the result of the first and of the third.
+        await waitForChanges(told + 2, on: recorder)
+        // A fourth change ends after everything asked for before it, so a
+        // second that was still to come would show up in the sends.
+        await applyAndSettle(LightingState(effect: .wave, brightnessPercent: 40), to: controller, recorder)
+
+        XCTAssertNil(controller.lastError)
+        let sends = device.sends
+        guard sends.count == 6 else { return XCTFail("expected 6 sends, got \(sends.count)") }
+        XCTAssertEqual(sends[0].body,
+                       expectedBody(sends[0]) { RazerCommand.setEffect(.static, colors: [self.green], txn: $0) })
+        XCTAssertEqual(sends[1].body, expectedBody(sends[1]) { RazerCommand.setBrightness(percent: 10, txn: $0) })
+        XCTAssertEqual(sends[2].body, expectedBody(sends[2]) { RazerCommand.setEffect(.spectrum, txn: $0) })
+        XCTAssertEqual(sends[3].body, expectedBody(sends[3]) { RazerCommand.setBrightness(percent: 30, txn: $0) })
+        XCTAssertEqual(sends[4].body, expectedBody(sends[4]) { RazerCommand.setEffect(.wave, txn: $0) })
+        XCTAssertEqual(sends[5].body, expectedBody(sends[5]) { RazerCommand.setBrightness(percent: 40, txn: $0) })
+    }
+
+    // MARK: Retries after wake
+
+    func testReassertRetriesASilentDeviceUntilItsAttemptsRunOut() async {
+        let device = FakeLightingDevice(answering: [])
+        let (controller, _, recorder) = controller(attaching: device)
+        await applyAndSettle(LightingState(effect: .spectrum), to: controller, recorder)
+        XCTAssertEqual(controller.lastError, .noReply)
+        let told = recorder.changes
+
+        controller.reassert(attempts: 3, interval: 0.01)
+        await waitForChanges(told + 3, on: recorder)
+        try? await Task.sleep(for: .seconds(0.2))
+
+        XCTAssertEqual(controller.lastError, .noReply)
+        XCTAssertEqual(device.openCount, 4, "one exchange for the apply and one per attempt")
+        XCTAssertEqual(recorder.changes, told + 3)
+    }
+
+    func testReassertStopsRetryingOnceTheDeviceAnswers() async {
+        let device = FakeLightingDevice(answering: [])
+        let (controller, _, recorder) = controller(attaching: device)
+        await applyAndSettle(LightingState(effect: .spectrum), to: controller, recorder)
+        let told = recorder.changes
+
+        controller.reassert(attempts: 5, interval: 0.01)
+        await waitForChanges(told + 1, on: recorder)
+        XCTAssertEqual(controller.lastError, .noReply)
+        device.reads[.prefixed] = [.reply(status: RazerReport.ReplyStatus.success.rawValue)]
+        await waitForChanges(told + 2, on: recorder)
+        try? await Task.sleep(for: .seconds(0.2))
+
+        XCTAssertNil(controller.lastError)
+        XCTAssertEqual(recorder.changes, told + 2, "a retry that succeeds is the last one")
+    }
+
+    func testAChangeDuringARetryWaitCancelsTheRetry() async {
+        let device = FakeLightingDevice(answering: [])
+        let (controller, _, recorder) = controller(attaching: device)
+        await applyAndSettle(LightingState(effect: .spectrum), to: controller, recorder)
+        let told = recorder.changes
+
+        controller.reassert(attempts: 3, interval: 0.3)
+        await waitForChanges(told + 1, on: recorder)
+        XCTAssertEqual(controller.lastError, .noReply)
+        // The first attempt failed, so the retry is now waiting out its interval.
+        await applyAndSettle(LightingState(effect: .static, color: green, brightnessPercent: 80),
+                             to: controller, recorder)
+        let sends = device.sends.count
+        try? await Task.sleep(for: .seconds(0.6))
+
+        XCTAssertEqual(device.sends.count, sends, "the cancelled retry must not reach the device")
     }
 
     func testWakeRetryPolicy() {

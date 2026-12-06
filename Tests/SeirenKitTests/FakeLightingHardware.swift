@@ -4,8 +4,12 @@ import IOKit
 
 /// In-memory `LightingHIDDevice`, so the lighting send path runs with no HID
 /// device. Replies are scripted per framing, and every report, read and wait
-/// is counted. Waits take no real time.
-final class FakeLightingDevice: LightingHIDDevice {
+/// is counted. Waits take no real time, and a test can hold them to keep an
+/// exchange pending.
+///
+/// The controller calls the device from its exchange queue while the test
+/// reads it on the main actor, so a lock guards every property.
+final class FakeLightingDevice: LightingHIDDevice, @unchecked Sendable {
     typealias Framing = LightingSession.Framing
 
     /// What one GET_REPORT returns after a send.
@@ -27,75 +31,155 @@ final class FakeLightingDevice: LightingHIDDevice {
         var body: [UInt8]
     }
 
-    var productID: Int?
-    var usagePages: Set<Int>
-    var openResult: IOReturn = kIOReturnSuccess
+    private struct State {
+        var openResult: IOReturn = kIOReturnSuccess
+        var sendFailures: [Framing: IOReturn] = [:]
+        var reads: [Framing: [Read]] = [:]
+        var sends: [Send] = []
+        var readCount = 0
+        var waits: [UInt32] = []
+        var openCount = 0
+        var closeCount = 0
+        var readsSinceSend = 0
+        var holdingWaits = false
+        var waitIsHeld = false
+    }
+
+    let productID: Int?
+    let usagePages: Set<Int>
+    private let condition = NSCondition()
+    private var state = State()
+
+    private func locked<T>(_ body: (inout State) -> T) -> T {
+        condition.lock()
+        defer { condition.unlock() }
+        return body(&state)
+    }
+
+    var openResult: IOReturn {
+        get { locked { $0.openResult } }
+        set { locked { $0.openResult = newValue } }
+    }
     /// SET_REPORT fails with this code for these framings.
-    var sendFailures: [Framing: IOReturn] = [:]
+    var sendFailures: [Framing: IOReturn] {
+        get { locked { $0.sendFailures } }
+        set { locked { $0.sendFailures = newValue } }
+    }
     /// What the reads after a send with each framing return, in order. The
     /// last entry repeats, and a framing not listed reads `.nothing`.
-    var reads: [Framing: [Read]] = [:]
+    var reads: [Framing: [Read]] {
+        get { locked { $0.reads } }
+        set { locked { $0.reads = newValue } }
+    }
 
-    private(set) var sends: [Send] = []
-    private(set) var readCount = 0
-    private(set) var waits: [UInt32] = []
-    private(set) var openCount = 0
-    private(set) var closeCount = 0
-    private var readsSinceSend = 0
+    var sends: [Send] { locked { $0.sends } }
+    var readCount: Int { locked { $0.readCount } }
+    /// The waits that have completed.
+    var waits: [UInt32] { locked { $0.waits } }
+    var openCount: Int { locked { $0.openCount } }
+    var closeCount: Int { locked { $0.closeCount } }
 
     /// A V3 Pro vendor-channel collection that answers the given framings.
     init(answering framings: Set<Framing> = [.prefixed],
          productID: Int? = 0x058E, usagePages: Set<Int> = [0xFF53]) {
         self.productID = productID
         self.usagePages = usagePages
-        for framing in framings { reads[framing] = [.reply(status: RazerReport.ReplyStatus.success.rawValue)] }
+        for framing in framings {
+            state.reads[framing] = [.reply(status: RazerReport.ReplyStatus.success.rawValue)]
+        }
     }
 
     func carriesUsagePage(_ usagePage: Int) -> Bool { usagePages.contains(usagePage) }
 
     func open() -> IOReturn {
-        openCount += 1
-        return openResult
+        locked {
+            $0.openCount += 1
+            return $0.openResult
+        }
     }
 
-    func close() { closeCount += 1 }
+    func close() { locked { $0.closeCount += 1 } }
 
     func setFeatureReport(_ bytes: [UInt8], reportID: UInt8) -> IOReturn {
         precondition(reportID == SeirenV3ProLighting.hidReportID)
         let send = Self.decode(bytes)
-        sends.append(send)
-        readsSinceSend = 0
-        return sendFailures[send.framing] ?? kIOReturnSuccess
+        return locked {
+            $0.sends.append(send)
+            $0.readsSinceSend = 0
+            return $0.sendFailures[send.framing] ?? kIOReturnSuccess
+        }
     }
 
     func getFeatureReport(reportID: UInt8, maxLength: Int) -> (status: IOReturn, bytes: [UInt8]) {
         precondition(reportID == SeirenV3ProLighting.hidReportID)
-        readCount += 1
-        defer { readsSinceSend += 1 }
-        guard let send = sends.last, sendFailures[send.framing] == nil,
-              let script = reads[send.framing], !script.isEmpty
-        else { return (kIOReturnSuccess, [UInt8](repeating: 0, count: maxLength)) }
-        var body = send.body
-        switch script[min(readsSinceSend, script.count - 1)] {
-        case .nothing:
-            return (kIOReturnSuccess, [UInt8](repeating: 0, count: maxLength))
-        case .reply(let status):
-            body[0] = status
-        case .otherTransaction:
-            body[0] = RazerReport.ReplyStatus.success.rawValue
-            body[1] &+= 1
-        case .failure(let code):
-            return (code, [])
-        }
-        body[RazerReport.bodyLength - 2] = RazerReport.checksum(of: body)
-        // An ID-prefixed send gets an ID-prefixed reply.
-        switch send.framing {
-        case .prefixed, .prefixedTrimmed: return (kIOReturnSuccess, [reportID] + body)
-        case .bare, .bareTrimmed: return (kIOReturnSuccess, body)
+        return locked { state in
+            state.readCount += 1
+            defer { state.readsSinceSend += 1 }
+            guard let send = state.sends.last, state.sendFailures[send.framing] == nil,
+                  let script = state.reads[send.framing], !script.isEmpty
+            else { return (kIOReturnSuccess, [UInt8](repeating: 0, count: maxLength)) }
+            var body = send.body
+            switch script[min(state.readsSinceSend, script.count - 1)] {
+            case .nothing:
+                return (kIOReturnSuccess, [UInt8](repeating: 0, count: maxLength))
+            case .reply(let status):
+                body[0] = status
+            case .otherTransaction:
+                body[0] = RazerReport.ReplyStatus.success.rawValue
+                body[1] &+= 1
+            case .failure(let code):
+                return (code, [])
+            }
+            body[RazerReport.bodyLength - 2] = RazerReport.checksum(of: body)
+            // An ID-prefixed send gets an ID-prefixed reply.
+            switch send.framing {
+            case .prefixed, .prefixedTrimmed: return (kIOReturnSuccess, [reportID] + body)
+            case .bare, .bareTrimmed: return (kIOReturnSuccess, body)
+            }
         }
     }
 
-    func wait(microseconds: UInt32) { waits.append(microseconds) }
+    /// Counts the wait once it completes. While waits are held, a wait made
+    /// off the main thread blocks until `releaseWaits()`. One made on the
+    /// main thread completes at once, because the test that would release it
+    /// runs on that thread.
+    func wait(microseconds: UInt32) {
+        condition.lock()
+        defer { condition.unlock() }
+        if !Thread.isMainThread {
+            while state.holdingWaits {
+                state.waitIsHeld = true
+                condition.broadcast()
+                condition.wait()
+            }
+            state.waitIsHeld = false
+        }
+        state.waits.append(microseconds)
+    }
+
+    /// Make every later wait block, so an exchange stays pending at its
+    /// first wait.
+    func holdWaits() { locked { $0.holdingWaits = true } }
+
+    /// Let the held wait and every later one complete.
+    func releaseWaits() {
+        condition.lock()
+        state.holdingWaits = false
+        condition.broadcast()
+        condition.unlock()
+    }
+
+    /// Block until an exchange is held at a wait. False when none got there
+    /// within `timeout`.
+    func reachesHeldWait(timeout: TimeInterval = 5) -> Bool {
+        let deadline = Date(timeIntervalSinceNow: timeout)
+        condition.lock()
+        defer { condition.unlock() }
+        while !state.waitIsHeld {
+            if !condition.wait(until: deadline) { return state.waitIsHeld }
+        }
+        return true
+    }
 
     /// The framing and body of SET_REPORT bytes. A body's first byte is its
     /// status, 0 on send, so a leading report ID tells the framings of the
