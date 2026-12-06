@@ -76,8 +76,9 @@ static rt_handoff g_eq;
 // allocation on the audio thread.
 static float g_z[SEIREN_DSP_MAX_CHANNELS][SEIREN_DSP_MAX_SECTIONS][2];
 
-// Anything with magnitude below this in the filter state is flushed to zero to
-// dodge subnormal-float CPU spikes during silence.
+// Anything with magnitude below this in the EQ filter state or the gate's
+// envelope and gain is flushed to zero to dodge subnormal-float CPU spikes
+// during silence.
 #define SEIREN_DENORMAL_EPS 1.0e-20f
 
 // A single audio thread publishes maxima. The meter reader can only lower
