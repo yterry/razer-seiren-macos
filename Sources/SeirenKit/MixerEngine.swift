@@ -551,7 +551,7 @@ public final class MixerEngine {
         publishGains()
         let (procStatus, proc) = hardware.createIOProc(on: device, seiren_mixer_proc(),
                                                        clientData: UnsafeMutableRawPointer(dsp))
-        guard procStatus == noErr, let proc else { return procStatus == noErr ? kAudioHardwareUnspecifiedError : procStatus }
+        guard procStatus == noErr, let proc else { return CoreAudioCode.createIOProcStatus(procStatus, procID: proc) }
         self.proc = proc
         // Unused streams must be disabled at the HAL, not merely ignored in
         // the callback: otherwise another Seiren instance sees us recording

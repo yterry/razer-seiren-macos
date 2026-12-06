@@ -135,7 +135,7 @@ func startAndHold(_ dev: AudioObjectID, level: Float32) {
     print("\n-- monitor HOLD: start device + enable play-through --")
     // A NULL IOProc starts the hardware specifically for play-through.
     let started = AudioDeviceStart(dev, nil)
-    print("  AudioDeviceStart(nil proc) -> \(started == noErr ? "ok" : "ERR \(started)")")
+    print("  AudioDeviceStart(nil proc) -> \(started == noErr ? "ok" : "ERR \(CoreAudioCode.errorDescription(started))")")
     if started != noErr {
         print("  (if this is a TCC error, grant Terminal: System Settings > Privacy > Microphone)")
     }
@@ -195,13 +195,14 @@ func softwareMonitor(_ dev: AudioObjectID, level: Float32) {
     swMonLevel = level
     print("\n-- software monitor: routing mic -> headphone via IOProc (level \(level)) --")
     var procID: AudioDeviceIOProcID?
-    let created = AudioDeviceCreateIOProcID(dev, swMonProc, nil, &procID)
+    let created = CoreAudioCode.createIOProcStatus(AudioDeviceCreateIOProcID(dev, swMonProc, nil, &procID),
+                                                   procID: procID)
     guard created == noErr, let procID = procID else {
-        print("  AudioDeviceCreateIOProcID -> ERR \(created)")
+        print("  AudioDeviceCreateIOProcID -> ERR \(CoreAudioCode.errorDescription(created))")
         return
     }
     let started = AudioDeviceStart(dev, procID)
-    print("  AudioDeviceStart -> \(started == noErr ? "ok" : "ERR \(started)")")
+    print("  AudioDeviceStart -> \(started == noErr ? "ok" : "ERR \(CoreAudioCode.errorDescription(started))")")
     if started != noErr {
         print("  (likely TCC: grant Terminal mic access — System Settings > Privacy > Microphone)")
     }
@@ -353,11 +354,17 @@ func runInputs() {
     }
     let defaultName = defaultID.flatMap { AudioDevices.deviceName($0) } ?? "(none)"
     print("System default input: \(defaultName) [\(defaultUID ?? "no UID")]")
-    let fx = AudioDevices.fxDevice() != nil
-    let source = MonitorEngine.selectSource(from: candidates, preference: .automatic,
-                                            defaultInputUID: defaultUID, match: "seiren", fxInstalled: fx,
-                                            otherInputsSupported: AudioDevices.recordingProcessesSupported)
+    // Like the engine, count Seiren FX only when it can carry output.
+    let fx = AudioDevices.fxOutputDevice() != nil
+    let selection = MonitorEngine.selectLiveSource(
+        from: candidates, preference: .automatic, defaultInputUID: defaultUID, match: "seiren",
+        fxInstalled: fx, otherInputsSupported: AudioDevices.recordingProcessesSupported,
+        isAlive: AudioDevices.isAlive)
+    let source = selection.source
     print("Seiren FX installed: \(fx ? "yes" : "no")")
+    if let unready = selection.unready {
+        print("Skipped: \(unready.device.name) [\(unready.device.uid)] is listed but not alive")
+    }
     print("Automatic: \(source.map { "\($0.device.name) [\($0.device.uid)]" } ?? "(no source)")")
 }
 
@@ -397,14 +404,15 @@ func runListen(match: String, seconds: Double) {
     listenPeak = 0
     listenOverallPeak = 0
     var proc: AudioDeviceIOProcID?
-    let created = AudioDeviceCreateIOProcID(device.id, listenIOProc, nil, &proc)
+    let created = CoreAudioCode.createIOProcStatus(AudioDeviceCreateIOProcID(device.id, listenIOProc, nil, &proc),
+                                                   procID: proc)
     guard created == noErr, let proc else {
-        print("AudioDeviceCreateIOProcID failed: \(created)"); exit(1)
+        print("AudioDeviceCreateIOProcID failed: \(CoreAudioCode.errorDescription(created))"); exit(1)
     }
     defer { AudioDeviceDestroyIOProcID(device.id, proc) }
     let started = AudioDeviceStart(device.id, proc)
     guard started == noErr else {
-        print("AudioDeviceStart failed: \(started)"); exit(1)
+        print("AudioDeviceStart failed: \(CoreAudioCode.errorDescription(started))"); exit(1)
     }
     defer { AudioDeviceStop(device.id, proc) }
     setbuf(stdout, nil)
@@ -550,9 +558,10 @@ func startupTrial(_ dev: AudioObjectID, label: String, pause: Double,
         blockTimes.deallocate()
     }
     var proc: AudioDeviceIOProcID?
-    let created = AudioDeviceCreateIOProcID(dev, startupIOProc, nil, &proc)
+    let created = CoreAudioCode.createIOProcStatus(AudioDeviceCreateIOProcID(dev, startupIOProc, nil, &proc),
+                                                   procID: proc)
     guard created == noErr, let proc else {
-        print("  \(label): AudioDeviceCreateIOProcID failed: \(created)"); return nil
+        print("  \(label): AudioDeviceCreateIOProcID failed: \(CoreAudioCode.errorDescription(created))"); return nil
     }
     let outputs = streamCount(dev, kAudioObjectPropertyScopeOutput)
     if outputs > 0 {
@@ -576,7 +585,7 @@ func startupTrial(_ dev: AudioObjectID, label: String, pause: Double,
     let afterStart = mach_absolute_time()
     guard status == noErr else {
         AudioDeviceDestroyIOProcID(dev, proc)
-        print("  \(label): AudioDeviceStart failed: \(status)\(warm)")
+        print("  \(label): AudioDeviceStart failed: \(CoreAudioCode.errorDescription(status))\(warm)")
         print("  Check terminal microphone access in System Settings > Privacy & Security > Microphone.")
         return nil
     }
@@ -626,9 +635,10 @@ func startupHeadphoneTrial(_ dev: AudioObjectID) -> StartupResult? {
         print("C skipped: device has no output streams."); return nil
     }
     var proc: AudioDeviceIOProcID?
-    let created = AudioDeviceCreateIOProcID(dev, startupHeadphoneIOProc, nil, &proc)
+    let created = CoreAudioCode.createIOProcStatus(AudioDeviceCreateIOProcID(dev, startupHeadphoneIOProc, nil, &proc),
+                                                   procID: proc)
     guard created == noErr, let proc else {
-        print("C skipped: headphone AudioDeviceCreateIOProcID failed: \(created)"); return nil
+        print("C skipped: headphone AudioDeviceCreateIOProcID failed: \(CoreAudioCode.errorDescription(created))"); return nil
     }
     defer { AudioDeviceDestroyIOProcID(dev, proc) }
     let inputs = streamCount(dev, kAudioObjectPropertyScopeInput)
@@ -643,7 +653,7 @@ func startupHeadphoneTrial(_ dev: AudioObjectID) -> StartupResult? {
     }
     let started = AudioDeviceStart(dev, proc)
     guard started == noErr else {
-        print("C skipped: headphone AudioDeviceStart failed: \(started)"); return nil
+        print("C skipped: headphone AudioDeviceStart failed: \(CoreAudioCode.errorDescription(started))"); return nil
     }
     defer { AudioDeviceStop(dev, proc) }
     return startupTrial(dev, label: "C1", pause: 3, headphonesRunning: true)
@@ -735,11 +745,12 @@ func runMix(seconds: Double, apps: [String]) {
     var recorder: AudioDeviceIOProcID?
     let mixDevice = AudioDevices.streamMixDevice()
     if let mixDevice {
-        let created = AudioDeviceCreateIOProcID(mixDevice, listenIOProc, nil, &recorder)
-        if created != noErr { print("Stream Mix recorder creation failed: \(created)") }
+        let created = CoreAudioCode.createIOProcStatus(
+            AudioDeviceCreateIOProcID(mixDevice, listenIOProc, nil, &recorder), procID: recorder)
+        if created != noErr { print("Stream Mix recorder creation failed: \(CoreAudioCode.errorDescription(created))") }
         if let recorder {
             let started = AudioDeviceStart(mixDevice, recorder)
-            if started != noErr { print("Stream Mix recorder start failed: \(started)") }
+            if started != noErr { print("Stream Mix recorder start failed: \(CoreAudioCode.errorDescription(started))") }
         }
     }
     defer {
