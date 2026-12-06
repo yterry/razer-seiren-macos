@@ -34,7 +34,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, MonitorEngineDelegate,
     let lighting = LightingController()
     let settings: Settings
     private let requestMicrophoneAccess: @MainActor (@escaping @MainActor () -> Void) -> Void
-    private let launchAtLoginStatus: @MainActor () -> SMAppService.Status
+    let launchAtLoginStatus: @MainActor () -> SMAppService.Status
     private lazy var updateChecker = UpdateChecker(settings: settings, runningVersion: Self.appVersion)
     var levelSlider: NSSlider?
     var mixerMenu: NSMenu?

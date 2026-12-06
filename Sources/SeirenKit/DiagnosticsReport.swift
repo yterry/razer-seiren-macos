@@ -25,6 +25,38 @@ public struct DiagnosticsSnapshot {
         }
     }
 
+    /// The user's saved choices, which can differ from what the engine runs:
+    /// during a driver change the engine's mode is Off whatever was saved.
+    public struct SavedSettings {
+        public var mode: MonitorEngine.Mode
+        public var eqEnabled: Bool
+        public var eqPreset: EQPreset
+        public var noiseSuppression: MonitorEngine.NoiseSuppression
+        /// `MonitorEngine.studioAvailable`: whether the device rate lets Studio Denoise run.
+        public var studioAvailable: Bool
+        /// Monitor level, 0...1.
+        public var monitorLevel: Float
+        public var autoStandbyEnabled: Bool
+        public var updateCheckEnabled: Bool
+        /// Launch at Login as the app reads it, such as "on" or "off".
+        public var launchAtLogin: String
+
+        public init(mode: MonitorEngine.Mode, eqEnabled: Bool, eqPreset: EQPreset,
+                    noiseSuppression: MonitorEngine.NoiseSuppression, studioAvailable: Bool,
+                    monitorLevel: Float, autoStandbyEnabled: Bool, updateCheckEnabled: Bool,
+                    launchAtLogin: String) {
+            self.mode = mode
+            self.eqEnabled = eqEnabled
+            self.eqPreset = eqPreset
+            self.noiseSuppression = noiseSuppression
+            self.studioAvailable = studioAvailable
+            self.monitorLevel = monitorLevel
+            self.autoStandbyEnabled = autoStandbyEnabled
+            self.updateCheckEnabled = updateCheckEnabled
+            self.launchAtLogin = launchAtLogin
+        }
+    }
+
     public struct Engine {
         public var mode: MonitorEngine.Mode
         public var state: MonitorEngine.State
@@ -81,14 +113,17 @@ public struct DiagnosticsSnapshot {
         public var availability: MixerEngine.State
         public var state: MixerEngine.State
         public var channelCount: Int
+        /// `MixerEngine.routeStalls` at the time of the snapshot.
+        public var stalls: Int
         public var diagnostics: MixerEngine.Diagnostics
 
         public init(enabled: Bool, availability: MixerEngine.State, state: MixerEngine.State,
-                    channelCount: Int, diagnostics: MixerEngine.Diagnostics) {
+                    channelCount: Int, stalls: Int, diagnostics: MixerEngine.Diagnostics) {
             self.enabled = enabled
             self.availability = availability
             self.state = state
             self.channelCount = channelCount
+            self.stalls = stalls
             self.diagnostics = diagnostics
         }
     }
@@ -105,7 +140,11 @@ public struct DiagnosticsSnapshot {
         }
     }
 
+    /// When the report was made, shown in `timeZone`.
+    public var date: Date
+    public var timeZone: TimeZone
     public var versions: Versions
+    public var settings: SavedSettings
     public var engine: Engine
     public var devices: [Device]
     public var mixer: Mixer
@@ -115,9 +154,13 @@ public struct DiagnosticsSnapshot {
     /// Recent event log entries, oldest first.
     public var history: [String]
 
-    public init(versions: Versions, engine: Engine, devices: [Device], mixer: Mixer, lighting: Lighting,
+    public init(date: Date, timeZone: TimeZone, versions: Versions, settings: SavedSettings, engine: Engine,
+                devices: [Device], mixer: Mixer, lighting: Lighting,
                 microphoneAccess: String, inputMonitoringAccess: String, history: [String]) {
+        self.date = date
+        self.timeZone = timeZone
         self.versions = versions
+        self.settings = settings
         self.engine = engine
         self.devices = devices
         self.mixer = mixer
@@ -139,7 +182,9 @@ public enum DiagnosticsReport {
         func label(uid: String) -> String? {
             snapshot.devices.firstIndex { $0.uid == uid }.map { labels[$0] }
         }
-        var lines = ["Seiren diagnostics - review before posting", ""]
+        var lines = ["Seiren diagnostics - review before posting",
+                     "Made: \(timestamp(snapshot.date, in: snapshot.timeZone))",
+                     ""]
 
         let v = snapshot.versions
         lines += ["Versions",
@@ -150,6 +195,19 @@ public enum DiagnosticsReport {
                   "  Seiren FX bundled: \(v.bundledFX ?? "no")",
                   "  Reinstall offered: \(yesNo(v.reinstallOffered))",
                   "  Update offered: \(yesNo(v.updateOffered))",
+                  ""]
+
+        let s = snapshot.settings
+        lines += ["Settings",
+                  "  Saved mode: \(s.mode.rawValue)",
+                  "  Equalizer: \(onOff(s.eqEnabled))",
+                  "  Equalizer preset: \(s.eqPreset.builtIn?.rawValue ?? s.eqPreset.name)",
+                  "  Noise suppression: \(s.noiseSuppression.rawValue)",
+                  "  Studio Denoise available at current rate: \(yesNo(s.studioAvailable))",
+                  "  Monitor level: \(Int((s.monitorLevel * 100).rounded()))%",
+                  "  Auto standby allowed: \(yesNo(s.autoStandbyEnabled))",
+                  "  Update check: \(onOff(s.updateCheckEnabled))",
+                  "  Launch at Login: \(s.launchAtLogin)",
                   ""]
 
         let e = snapshot.engine
@@ -189,7 +247,8 @@ public enum DiagnosticsReport {
                   "  Enabled: \(yesNo(m.enabled))",
                   "  Availability: \(m.availability)",
                   "  State: \(describe(m.state))",
-                  "  Channels: \(m.channelCount)"]
+                  "  Channels: \(m.channelCount)",
+                  "  Stalls: \(m.stalls)"]
         if m.state == .running {
             let d = m.diagnostics
             let map = d.indexMap
@@ -214,7 +273,8 @@ public enum DiagnosticsReport {
                   "  Microphone: \(snapshot.microphoneAccess)",
                   "  Input Monitoring: \(snapshot.inputMonitoringAccess)",
                   "",
-                  "History"]
+                  snapshot.history.count > historyLimit
+                      ? "History (last \(historyLimit) of \(snapshot.history.count) events)" : "History"]
         if snapshot.history.isEmpty {
             lines.append("  No event history recorded.")
         } else {
@@ -296,6 +356,18 @@ public enum DiagnosticsReport {
     // MARK: - Formatting
 
     private static func yesNo(_ value: Bool) -> String { value ? "yes" : "no" }
+
+    private static func onOff(_ value: Bool) -> String { value ? "on" : "off" }
+
+    /// Such as "2026-12-06 14:03:22 +08:00".
+    private static func timestamp(_ date: Date, in timeZone: TimeZone) -> String {
+        let formatter = DateFormatter()
+        formatter.locale = Locale(identifier: "en_US_POSIX")
+        formatter.calendar = Calendar(identifier: .gregorian)
+        formatter.timeZone = timeZone
+        formatter.dateFormat = "yyyy-MM-dd HH:mm:ss xxx"
+        return formatter.string(from: date)
+    }
 
     private static func describe(_ state: MonitorEngine.State) -> String {
         if case .failed(let code) = state { return "failed, \(CoreAudioCode.errorDescription(code))" }

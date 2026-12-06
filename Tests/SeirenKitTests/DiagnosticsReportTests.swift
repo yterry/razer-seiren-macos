@@ -13,12 +13,18 @@ final class DiagnosticsReportTests: XCTestCase {
                           activeSource: MonitorEngine.InputDevice? = nil,
                           inputPreference: MonitorEngine.InputPreference = .automatic,
                           fxRouteFailure: Int32? = nil, stalls: Int = 0,
+                          savedMode: MonitorEngine.Mode = .auto, engineMode: MonitorEngine.Mode = .auto,
                           engineState: MonitorEngine.State = .running,
-                          mixerState: MixerEngine.State = .off) -> DiagnosticsSnapshot {
+                          mixerState: MixerEngine.State = .off, mixerStalls: Int = 0) -> DiagnosticsSnapshot {
         DiagnosticsSnapshot(
+            // 2026-12-06 06:03:22 UTC
+            date: Date(timeIntervalSince1970: 1_796_537_002), timeZone: TimeZone(secondsFromGMT: 8 * 3600)!,
             versions: .init(app: "1.2.0", macOS: "Version 15.1 (Build 24B83)", architecture: "arm64",
                             installedFX: "1.1.0", bundledFX: "1.2.0", reinstallOffered: false, updateOffered: true),
-            engine: .init(mode: .auto, state: engineState, inputPreference: inputPreference,
+            settings: .init(mode: savedMode, eqEnabled: true, eqPreset: .podcast, noiseSuppression: .studio,
+                            studioAvailable: false, monitorLevel: 0.7, autoStandbyEnabled: false,
+                            updateCheckEnabled: true, launchAtLogin: "on"),
+            engine: .init(mode: engineMode, state: engineState, inputPreference: inputPreference,
                           activeSource: activeSource, routesThroughFX: fxRouteFailure == nil,
                           fxRouteFailure: fxRouteFailure, standbyRunning: false,
                           route: .init(callbacks: 1200, inputBuffers: 2, outputBuffers: 3, monitorBuffers: 1,
@@ -26,6 +32,7 @@ final class DiagnosticsReportTests: XCTestCase {
                           stalls: stalls, recordingBundleIDs: ["us.zoom.xos"]),
             devices: devices,
             mixer: .init(enabled: true, availability: .idle, state: mixerState, channelCount: 3,
+                         stalls: mixerStalls,
                          diagnostics: .init(callbacks: 10, inputBuffers: 2, outputBuffers: 1,
                                             inputPeaks: [0.5, 0], channelPeaks: [0.25, 0, 0],
                                             mixOutputPeak: 0.5, sampleRate: 48000,
@@ -38,12 +45,43 @@ final class DiagnosticsReportTests: XCTestCase {
         let report = DiagnosticsReport.render(snapshot())
         XCTAssertTrue(report.hasPrefix("Seiren diagnostics - review before posting\n"))
         let lines = report.split(separator: "\n", omittingEmptySubsequences: false).map(String.init)
-        let sections = ["Versions", "Engine", "Devices", "Mixer", "Lighting", "Permissions", "History"]
+        let sections = ["Versions", "Settings", "Engine", "Devices", "Mixer", "Lighting", "Permissions", "History"]
         let positions = sections.map { lines.firstIndex(of: $0) }
         XCTAssertFalse(positions.contains(nil), "\(positions)")
         XCTAssertEqual(positions.compactMap { $0 }, positions.compactMap { $0 }.sorted())
         XCTAssertTrue(report.contains("  Recording apps: us.zoom.xos"))
         XCTAssertTrue(report.contains("  No event history recorded."))
+    }
+
+    func testSecondLineSaysWhenTheReportWasMadeWithItsUTCOffset() {
+        let report = DiagnosticsReport.render(snapshot())
+        XCTAssertTrue(report.hasPrefix("Seiren diagnostics - review before posting\n" +
+                                       "Made: 2026-12-06 14:03:22 +08:00\n\nVersions\n"), report)
+    }
+
+    func testSettingsSectionListsEachSavedValue() {
+        let report = DiagnosticsReport.render(snapshot())
+        XCTAssertTrue(report.contains("""
+            Settings
+              Saved mode: auto
+              Equalizer: on
+              Equalizer preset: Podcast
+              Noise suppression: studio
+              Studio Denoise available at current rate: no
+              Monitor level: 70%
+              Auto standby allowed: no
+              Update check: on
+              Launch at Login: on
+
+            Engine
+
+            """), report)
+    }
+
+    func testSavedModeAndEngineModeAreBothReportedWhenTheyDiffer() {
+        let report = DiagnosticsReport.render(snapshot(savedMode: .auto, engineMode: .off))
+        XCTAssertTrue(report.contains("\n  Saved mode: auto\n"), report)
+        XCTAssertTrue(report.contains("\nEngine\n  Mode: off\n"), report)
     }
 
     func testEngineSectionReportsTheSeirenFXRouteFailure() {
@@ -61,6 +99,34 @@ final class DiagnosticsReportTests: XCTestCase {
         let report = DiagnosticsReport.render(snapshot(stalls: 2))
         XCTAssertTrue(report.contains("mic peak -6.0 dBFS\n  Stalls: 2\n\nDevices\n"), report)
         XCTAssertTrue(DiagnosticsReport.render(snapshot()).contains("\n  Stalls: 0\n"))
+    }
+
+    func testMixerSectionCountsStallsWhateverTheMixerState() {
+        let failed = DiagnosticsReport.render(snapshot(mixerState: .failed(kAudioHardwareNotRunningError),
+                                                       mixerStalls: 1))
+        XCTAssertTrue(failed.contains("""
+            Mixer
+              Enabled: yes
+              Availability: idle
+              State: failed, Core Audio error 'stop' (1937010544)
+              Channels: 3
+              Stalls: 1
+
+            Lighting
+
+            """), failed)
+
+        let running = DiagnosticsReport.render(snapshot(mixerState: .running))
+        XCTAssertTrue(running.contains("  Channels: 3\n  Stalls: 0\n  Callbacks: 10,"), running)
+    }
+
+    func testHistoryHeadingSaysHowManyEventsTheReportLeavesOut() {
+        let full = DiagnosticsReport.render(snapshot(history: (0..<300).map { "event \($0)" }))
+        XCTAssertTrue(full.contains("\nHistory (last 100 of 300 events)\n  event 200\n"), full)
+
+        let short = DiagnosticsReport.render(snapshot(history: (0..<40).map { "event \($0)" }))
+        XCTAssertTrue(short.contains("\nHistory\n  event 0\n"), short)
+        XCTAssertFalse(short.contains("History ("))
     }
 
     func testStateLinesShowAFailureCodeAsFourCharactersAndANumber() {

@@ -34,6 +34,17 @@ extension AppDelegate {
         }
     }
 
+    /// Launch at Login as Copy Diagnostics reports it.
+    static func launchAtLoginDescription(status: SMAppService.Status, isAppBundle: Bool) -> String {
+        guard isAppBundle else { return "unavailable outside the packaged app" }
+        switch status {
+        case .enabled: return "on"
+        case .requiresApproval: return "off in System Settings"
+        case .notRegistered, .notFound: return "off"
+        @unknown default: return "unknown"
+        }
+    }
+
     static func launchAtLoginItem(_ state: LaunchAtLoginState) -> NSMenuItem {
         let item = NSMenuItem(title: state.title,
                               action: state.action == nil ? nil : #selector(AppDelegate.launchAtLoginClicked(_:)),
