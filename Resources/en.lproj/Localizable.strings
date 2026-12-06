@@ -67,6 +67,9 @@
 /* Status line */
 "status.off" = "Monitoring off";
 
+/* Status line while Seiren FX is installed, updated or removed */
+"status.restartingAudio" = "Restarting audio for Seiren FX…";
+
 /* Menu line */
 "menu.fxRouteFailed" = "Seiren FX couldn't start - apps using it hear silence";
 

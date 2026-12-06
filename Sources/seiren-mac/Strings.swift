@@ -88,6 +88,9 @@ enum Strings {
     static var statusOff: String {
         NSLocalizedString("status.off", bundle: .main, value: "Monitoring off", comment: "Status line")
     }
+    static var statusRestartingAudio: String {
+        NSLocalizedString("status.restartingAudio", bundle: .main, value: "Restarting audio for Seiren FX…", comment: "Status line while Seiren FX is installed, updated or removed")
+    }
 
     // MARK: - Main menu
 

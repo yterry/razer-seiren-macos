@@ -221,7 +221,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, MonitorEngineDelegate,
     /// while armed/idle, crossed out when the user has to act, dimmed when off.
     /// Template-rendered for light/dark bars.
     func configureStatusButtonImage() {
-        guard let button = statusItem.button else { return }
+        guard let button = statusItem?.button else { return }
+        configureStatusButton(button)
+    }
+
+    /// Tests pass their own button: they have no status item.
+    func configureStatusButton(_ button: NSStatusBarButton) {
         Self.configureStatusButton(button, for: engine.state, fxRouteFailed: engine.fxRouteFailure != nil,
                                    status: statusLine())
         button.appearsDisabled = (engine.mode == .off)
@@ -398,12 +403,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate, MonitorEngineDelegate,
     private func statusLine() -> String {
         Self.statusLine(state: engine.state, source: engine.activeSource, inputPreference: engine.inputPreference,
                         deviceHasHeadphoneOutput: engine.deviceHasHeadphoneOutput,
-                        fxAvailable: engine.fxAvailable, otherInputsSupported: engine.otherInputsSupported)
+                        fxAvailable: engine.fxAvailable, otherInputsSupported: engine.otherInputsSupported,
+                        driverChangeInProgress: driverChangeInProgress)
     }
 
+    /// While a Seiren FX change waits for coreaudiod, the engine is held off
+    /// and the line says why rather than describing that stopped engine.
     static func statusLine(state: MonitorEngine.State, source: MonitorEngine.InputDevice?,
                            inputPreference: MonitorEngine.InputPreference, deviceHasHeadphoneOutput: Bool,
-                           fxAvailable: Bool, otherInputsSupported: Bool) -> String {
+                           fxAvailable: Bool, otherInputsSupported: Bool, driverChangeInProgress: Bool) -> String {
+        if driverChangeInProgress { return Strings.statusRestartingAudio }
         let device = source?.name ?? Strings.defaultDeviceName
         if source?.isSeiren == false {
             switch state {
