@@ -12,40 +12,15 @@ import SeirenKit
 // especially "listenback"/"play-through" controls (Core Audio's terms for
 // hardware input monitoring) — so we can identify which one toggles sidetone.
 //
-// Run on the Mac with the Seiren plugged in:
-//   swift run seiren-probe                  # read-only dump of all controls
-//   swift run seiren-probe monitor on       # enable sidetone (play-through)
-//   swift run seiren-probe monitor off      # disable sidetone
-//   swift run seiren-probe monitor on 0.8   # enable + set monitor volume (0..1)
-//   swift run seiren-probe monitor hold 0.9 # start device + enable, hold until Return
-//   swift run seiren-probe monitor swmon 0.9 # software monitor (mic->headphone), hold
-//   swift run seiren-probe route [secs]     # run the app's real engine for a few seconds and
-//                                           # report what the RT proc saw (the check for
-//                                           # jack-less mics like the V3 Mini, via Seiren FX)
-//   swift run seiren-probe route 5 --device "usb audio codec"   # name substring, no fallback
-//   swift run seiren-probe route 5 --input "MacBook"           # pin UID or name, allow fallback
-//   swift run seiren-probe mix [secs] [--app <bundleID>]... # mix and record Stream Mix, report peaks
-//   swift run seiren-probe inputs          # inputs, eligibility, default, Automatic's choice
-//   swift run seiren-probe listen "Seiren FX" [secs]  # record input and report peaks
-//   swift run seiren-probe startup [--device <name-substring>] [--trials N] [--pause S]
-//                                  [--no-fx | --fx-only]
-//                                           # measure cold mic startup and Seiren FX overhead.
-//                                           # Quit the app for --no-fx (it would start its own
-//                                           # route when the probe records the mic); run
-//                                           # --fx-only with the app running in Auto.
-//   swift run seiren-probe procmon          # watch which processes record (for Auto mode)
-//   swift run seiren-probe driver-check     # check the installed Seiren FX driver's devices;
-//                                           # exits non-zero naming each failed check
+// Run on the Mac with the Seiren plugged in. `swift run seiren-probe help`
+// lists every command; the list and the argument checks live in SeirenKit's
+// ProbeArguments, which has tests.
 //
-// Lighting (vendor HID channel — see docs/PROTOCOL.md §6). The terminal app
-// needs Privacy → Input Monitoring the first time:
-//   swift run seiren-probe lighting            # read-only: firmware, serial, mode, brightness
-//   swift run seiren-probe lighting scan       # list Razer HID collections (no TCC needed)
-//   swift run seiren-probe lighting static 00FF00
-//   swift run seiren-probe lighting spectrum|breathing|wave|off
-//   swift run seiren-probe lighting frame FF0000,00FF00,...   # 1 or 12 colors
-//   swift run seiren-probe lighting brightness 80             # percent
-//   swift run seiren-probe lighting mode 0|3                  # device mode (3 = driver)
+// `startup --no-fx` needs the app quit (it would start its own route when the
+// probe records the mic); run `startup --fx-only` with the app running in Auto.
+//
+// Lighting uses the vendor HID channel (see docs/PROTOCOL.md §6). The terminal
+// app needs Privacy → Input Monitoring the first time.
 
 // MARK: - helpers
 
@@ -252,25 +227,14 @@ func dBFS(_ linear: Float) -> String { RouteProbeReport.dBFS(linear) }
 /// expected buffer layout prove the route is up, and the input peak proves
 /// the mic is delivering signal.
 @MainActor
-func runRoute(_ args: [String]) {
-    var seconds = 5.0
+func runRoute(seconds: Double, target: ProbeCommand.RouteTarget) {
     var match = "seiren"
     var namedDevice = false
     var pinnedInput: String?
-    var i = 0
-    while i < args.count {
-        if args[i] == "--device", i + 1 < args.count {
-            match = args[i + 1]; namedDevice = true; i += 2; continue
-        }
-        if args[i] == "--input", i + 1 < args.count {
-            pinnedInput = args[i + 1]; i += 2; continue
-        }
-        if let s = Double(args[i]), s > 0 { seconds = s }
-        i += 1
-    }
-
-    guard !namedDevice || pinnedInput == nil else {
-        print("Use either --device or --input."); exit(1)
+    switch target {
+    case .automatic: break
+    case .device(let name): match = name; namedDevice = true
+    case .input(let input): pinnedInput = input
     }
     let engine = MonitorEngine(deviceNameMatch: match, fallbackEnabled: !namedDevice)
     if let pinnedInput {
@@ -423,12 +387,7 @@ nonisolated(unsafe) let listenIOProc: AudioDeviceIOProc = { _, _, input, _, outp
 }
 
 @MainActor
-func runListen(_ args: [String]) {
-    guard let match = args.first, args.count <= 2,
-          let seconds = args.count == 2 ? Double(args[1]) : 5,
-          seconds.isFinite, seconds > 0 else {
-        print("Usage: seiren-probe listen <name-substring> [seconds]"); exit(1)
-    }
+func runListen(match: String, seconds: Double) {
     guard let device = AudioDevices.candidates().first(where: {
         $0.hasInput && $0.name.localizedCaseInsensitiveContains(match)
     }) else {
@@ -690,40 +649,10 @@ func startupHeadphoneTrial(_ dev: AudioObjectID) -> StartupResult? {
 }
 
 @MainActor
-func runStartup(_ args: [String]) {
+func runStartup(_ options: ProbeCommand.StartupOptions) {
     setbuf(stdout, nil)
-    var match = "seiren"
-    var trials = 3
-    var pause = 10.0
-    var noFX = false
-    var fxOnly = false
-    var index = 0
-    func usage() -> Never {
-        print("Usage: seiren-probe startup [--device <name-substring>] [--trials N] [--pause S] [--no-fx | --fx-only]")
-        print("N must be a positive integer; S must be finite and non-negative.")
-        exit(1)
-    }
-    while index < args.count {
-        let option = args[index]
-        if option == "--no-fx" { noFX = true; index += 1; continue }
-        if option == "--fx-only" { fxOnly = true; index += 1; continue }
-        guard index + 1 < args.count else { usage() }
-        let value = args[index + 1]
-        switch option {
-        case "--device":
-            guard !value.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { usage() }
-            match = value
-        case "--trials":
-            guard let count = Int(value), count > 0 else { usage() }
-            trials = count
-        case "--pause":
-            guard let seconds = Double(value), seconds.isFinite, seconds >= 0 else { usage() }
-            pause = seconds
-        default: usage()
-        }
-        index += 2
-    }
-    if noFX && fxOnly { usage() }
+    let match = options.match, trials = options.trials, pause = options.pause
+    let noFX = options.noFX, fxOnly = options.fxOnly
     guard let device = AudioDevices.candidates().first(where: {
         $0.isEligible && isPhysical($0.id) && AudioDevices.isAlive($0.id)
             && $0.name.localizedCaseInsensitiveContains(match)
@@ -796,20 +725,7 @@ func runStartup(_ args: [String]) {
 /// The recorder bypass exists only for this probe; normal app use stays idle
 /// until another process records Stream Mix. No system output routing changes.
 @MainActor
-func runMix(_ args: [String]) {
-    var seconds = 5.0
-    var durationSeen = false
-    var apps: [String] = []
-    var i = 0
-    while i < args.count {
-        if args[i] == "--app", i + 1 < args.count, !args[i + 1].hasPrefix("--") {
-            apps.append(args[i + 1]); i += 2
-        } else if !durationSeen, let value = Double(args[i]), value.isFinite, value > 0 {
-            seconds = value; durationSeen = true; i += 1
-        } else {
-            print("Usage: seiren-probe mix [seconds] [--app <bundleID>]..."); exit(1)
-        }
-    }
+func runMix(seconds: Double, apps: [String]) {
     let mixer = MixerEngine(runWithoutRecorder: true)
     defer { mixer.shutdown() }
     for id in apps { mixer.addApp(bundleID: id, name: id) }
@@ -1006,10 +922,10 @@ func runProcMon() {
 /// Drive the Seiren's Chroma lighting over the vendor HID channel. The protocol
 /// was recovered from Synapse 4's own lighting engine (docs/PROTOCOL.md §6);
 /// `lighting` with no arguments runs only read commands.
-func runLighting(_ args: [String]) {
+func runLighting(_ command: ProbeCommand.LightingCommand) {
     // `scan` never opens a device (no TCC needed): list every Razer HID
     // collection so we can see which one carries the 0xFF53 vendor channel.
-    if args.first?.lowercased() == "scan" {
+    if command == .scan {
         runLightingScan()
         return
     }
@@ -1054,9 +970,8 @@ func runLighting(_ args: [String]) {
         }
     }
 
-    let cmd = args.first?.lowercased() ?? "info"
-    switch cmd {
-    case "info":
+    switch command {
+    case .info:
         do {
             let info = try session.probe()
             print("Firmware:   \(info.firmware)")
@@ -1071,47 +986,23 @@ func runLighting(_ args: [String]) {
             exit(1)
         }
 
-    case "static":
-        guard args.count >= 2, let color = RGB(hex: args[1]) else {
-            print("Usage: lighting static RRGGBB"); exit(1)
-        }
+    case .scan:
+        break   // handled above, before the device is opened
+
+    case .static(let color):
         run("static \(color.hex)") { try session.setEffect(.static, colors: [color]) }
 
-    case "off", "spectrum", "breathing", "wave", "fire", "wheel":
-        let effect: ChromaEffect = [
-            "off": .off, "spectrum": .spectrum, "breathing": .breathing,
-            "wave": .wave, "fire": .fire, "wheel": .wheel,
-        ][cmd]!
-        run(cmd) { try session.setEffect(effect) }
+    case .effect(let effect):
+        run(String(describing: effect)) { try session.setEffect(effect) }
 
-    case "frame":
-        guard args.count >= 2 else {
-            print("Usage: lighting frame RRGGBB[,RRGGBB × 12]"); exit(1)
-        }
-        var colors = args[1].split(separator: ",").compactMap { RGB(hex: String($0)) }
-        if colors.count == 1 {
-            colors = Array(repeating: colors[0], count: SeirenV3ProLighting.ledCount)
-        }
-        guard colors.count == SeirenV3ProLighting.ledCount else {
-            print("Need 1 or \(SeirenV3ProLighting.ledCount) colors."); exit(1)
-        }
+    case .frame(let colors):
         run("frame") { try session.showFrame(colors) }
 
-    case "brightness":
-        guard args.count >= 2, let pct = Int(args[1]) else {
-            print("Usage: lighting brightness 0-100"); exit(1)
-        }
+    case .brightness(let pct):
         run("brightness \(pct)%") { try session.setBrightness(percent: pct) }
 
-    case "mode":
-        guard args.count >= 2, let mode = UInt8(args[1]), mode == 0 || mode == 3 else {
-            print("Usage: lighting mode 0|3"); exit(1)
-        }
+    case .mode(let mode):
         run("device mode \(mode)") { try session.setDeviceMode(mode) }
-
-    default:
-        print("Unknown lighting command '\(cmd)'. See the header of this file for usage.")
-        exit(1)
     }
 }
 
@@ -1154,46 +1045,31 @@ func runLightingScan() {
 
 let system = AudioObjectID(kAudioObjectSystemObject)
 
-if CommandLine.arguments.count >= 2 {
-    switch CommandLine.arguments[1].lowercased() {
-    case "mix": runMix(Array(CommandLine.arguments.dropFirst(2))); exit(0)
-    case "inputs": runInputs(); exit(0)
-    case "listen": runListen(Array(CommandLine.arguments.dropFirst(2))); exit(0)
-    case "startup": runStartup(Array(CommandLine.arguments.dropFirst(2))); exit(0)
-    case "driver-check": runDriverCheck()
-    default: break
-    }
+// A usage error exits here, before any command opens or writes to a device.
+let command: ProbeCommand
+switch ProbeArguments.parse(Array(CommandLine.arguments.dropFirst())) {
+case .success(let parsed):
+    command = parsed
+case .failure(let error):
+    FileHandle.standardError.write(Data("\(error.message)\n\n\(ProbeArguments.usage)\n".utf8))
+    exit(2)
 }
 
+switch command {
+case .help: print(ProbeArguments.usage); exit(0)
+case .mix(let seconds, let apps): runMix(seconds: seconds, apps: apps); exit(0)
+case .inputs: runInputs(); exit(0)
+case .listen(let match, let seconds): runListen(match: match, seconds: seconds); exit(0)
+case .startup(let options): runStartup(options); exit(0)
+case .driverCheck: runDriverCheck()
 // `procmon` is system-wide (no Seiren required) — handle it before device lookup.
-if CommandLine.arguments.count >= 2, CommandLine.arguments[1].lowercased() == "procmon" {
-    runProcMon()
-    exit(0)
-}
-
+case .procmon: runProcMon(); exit(0)
 // `route` drives the real engine (which does its own device lookup, and may
 // legitimately target an input-only mic the dump below can't monitor).
-if CommandLine.arguments.count >= 2, CommandLine.arguments[1].lowercased() == "route" {
-    runRoute(Array(CommandLine.arguments.dropFirst(2)))
-    exit(0)
-}
-
+case .route(let seconds, let target): runRoute(seconds: seconds, target: target); exit(0)
 // `lighting` talks HID, not CoreAudio — handle it before the audio device lookup.
-if CommandLine.arguments.count >= 2, CommandLine.arguments[1].lowercased() == "lighting" {
-    runLighting(Array(CommandLine.arguments.dropFirst(2)))
-    exit(0)
-}
-
-// Catch a lighting subcommand typed without the `lighting` prefix — otherwise
-// it would silently fall through to the CoreAudio dump, which is baffling.
-let lightingSubcommands: Set<String> = ["info", "scan", "static", "off", "spectrum",
-                                        "breathing", "wave", "fire", "wheel",
-                                        "frame", "brightness", "mode"]
-if CommandLine.arguments.count >= 2,
-   lightingSubcommands.contains(CommandLine.arguments[1].lowercased()) {
-    let rest = CommandLine.arguments.dropFirst(1).joined(separator: " ")
-    print("Did you mean: swift run seiren-probe lighting \(rest)")
-    exit(1)
+case .lighting(let lighting): runLighting(lighting); exit(0)
+case .dump, .monitor: break
 }
 
 let devices = objectIDs(system, address(kAudioHardwarePropertyDevices))
@@ -1221,12 +1097,12 @@ if seirens.isEmpty {
 }
 
 // Optional: "monitor on|off [scalarLevel]" toggles hardware play-through (sidetone).
-let args = CommandLine.arguments
-let setMode = args.count >= 3 && args[1].lowercased() == "monitor"
-let holdMode = setMode && args[2].lowercased() == "hold"
-let swMode = setMode && args[2].lowercased() == "swmon"
-let turnOn = setMode && args[2].lowercased() == "on"
-let level: Float32? = (setMode && args.count >= 4) ? Float32(args[3]) : nil
+var monitorAction: ProbeCommand.MonitorAction?
+var level: Float32?
+if case .monitor(let action, let parsedLevel) = command {
+    monitorAction = action
+    level = parsedLevel
+}
 
 for dev in seirens {
     let name = cfString(dev, address(kAudioObjectPropertyName)) ?? "??"
@@ -1239,15 +1115,18 @@ for dev in seirens {
     print("Streams: \(inputs) input / \(outputs) output" +
           (outputs == 0 ? "  — input-only (no headphone jack): use `seiren-probe route`" : ""))
     print("========================================================")
-    if (holdMode || swMode) && outputs == 0 {
+    switch monitorAction {
+    case .hold? where outputs == 0, .swmon? where outputs == 0:
         print("  This device has no output stream, so there is nothing to monitor to.")
         print("  For a jack-less mic (V3 Mini) check the Seiren FX route instead: swift run seiren-probe route")
-    } else if holdMode {
+    case .hold?:
         startAndHold(dev, level: level ?? 0.9)
-    } else if swMode {
+    case .swmon?:
         softwareMonitor(dev, level: level ?? 0.9)
-    } else if setMode {
-        applyMonitor(dev, on: turnOn, level: level)
+    case .on?, .off?:
+        applyMonitor(dev, on: monitorAction == .on, level: level)
+    case nil:
+        break
     }
     dumpDeviceLevelControls(dev)
     dumpOwnedControls(dev)
