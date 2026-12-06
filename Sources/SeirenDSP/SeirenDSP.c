@@ -81,12 +81,24 @@ static float g_z[SEIREN_DSP_MAX_CHANNELS][SEIREN_DSP_MAX_SECTIONS][2];
 // during silence.
 #define SEIREN_DENORMAL_EPS 1.0e-20f
 
-// A single audio thread publishes maxima. The meter reader can only lower
-// its peak (by exchanging it for zero). If that reset falls between the load
-// and store, the new peak belongs to the next reading.
+// Raises `stored` to `value` if `value` is larger. The two meter peaks and the
+// Stream Mixer's peaks have one writer, the IOProc that owns them. The route's
+// input peak has two while direct monitoring hands over to Seiren FX, because
+// `monitorIOProc` and `routeIOProc` then both run and both record it. A load
+// and a separate store could let one writer overwrite the other's larger
+// value, so a failed compare-and-exchange reloads the stored value and tries
+// again until the stored value is not lower. A reader that lowers a peak (the
+// meter exchanging it for zero, or a diagnostics reset) also makes the exchange
+// fail, and the retry stores the new peak for the next reading. A NaN is never
+// larger, so it is never stored. No lock, allocation or system call: on the
+// audio thread a retry happens only when another writer changed the value.
 static void publish_peak(_Atomic(float) *stored, float value) {
-    if (value > atomic_load_explicit(stored, memory_order_relaxed))
-        atomic_store_explicit(stored, value, memory_order_relaxed);
+    float current = atomic_load_explicit(stored, memory_order_relaxed);
+    while (value > current
+           && !atomic_compare_exchange_weak_explicit(stored, &current, value,
+                                                     memory_order_relaxed,
+                                                     memory_order_relaxed)) {
+    }
 }
 
 static _Atomic(float) g_broadcast_peak;

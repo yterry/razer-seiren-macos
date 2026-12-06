@@ -123,6 +123,57 @@ final class DSPConcurrencyTests: XCTestCase {
         XCTAssertEqual(buffer, input, "the last toggle to off is not in effect")
     }
 
+    /// While direct monitoring hands over to Seiren FX, `monitorIOProc` and
+    /// `routeIOProc` both record the route's input peak. Each round resets the
+    /// peak and starts two threads together. Both record rising values, one
+    /// thread the even ones and the other the odd ones, so each keeps raising
+    /// the peak while the other does too. After both finish a round, the peak
+    /// must be the largest value either recorded.
+    func testRouteInputPeakKeepsTheLargestOfTwoWriters() {
+        defer { seiren_route_reset_diagnostics() }
+        let rounds = 10_000
+        let steps = 20
+        let largest = Float(2 * steps - 1)
+        // The round the writers may run, and how many writers finished it.
+        let started = OSAllocatedUnfairLock(initialState: 0)
+        let finished = OSAllocatedUnfairLock(initialState: 0)
+        let group = DispatchGroup()
+
+        for writer in 0..<2 {
+            group.enter()
+            Thread {
+                for round in 1...rounds {
+                    while started.withLock({ $0 }) < round {}
+                    for step in 0..<steps {
+                        seiren_route_record_input_level(Float(2 * step + writer))
+                    }
+                    finished.withLock { $0 += 1 }
+                }
+                group.leave()
+            }.start()
+        }
+
+        var lost = 0
+        for round in 1...rounds {
+            seiren_route_reset_diagnostics()
+            started.withLock { $0 = round }
+            while finished.withLock({ $0 }) < 2 * round {}
+            if seiren_route_input_level() != largest { lost += 1 }
+        }
+        group.wait()
+
+        XCTAssertEqual(lost, 0, "rounds in which the largest input peak was lost")
+    }
+
+    func testRouteResetClearsTheInputPeak() {
+        defer { seiren_route_reset_diagnostics() }
+        seiren_route_record_input_level(0.75)
+        seiren_route_reset_diagnostics()
+        XCTAssertEqual(seiren_route_input_level(), 0)
+        seiren_route_record_input_level(0.25)
+        XCTAssertEqual(seiren_route_input_level(), 0.25, "a peak recorded after the reset is not reported")
+    }
+
     func testMixerGainWhileProcessing() throws {
         let frames = 256
         let mixer = try XCTUnwrap(seiren_mixer_create(48000, 0))
