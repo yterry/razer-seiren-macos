@@ -79,20 +79,16 @@ jobs:
         with:
           xcode-version: latest-stable
 
-      # From the tag on a tag push, from the input on a manual run, and a
-      # fixed placeholder on a pull request.
+      # scripts/release-version.sh derives it and stops a tag push whose tag
+      # the app's update check would not read as a release.
       - name: Derive version
         id: ver
         env:
           INPUT_VERSION: ${{ inputs.version }}
         run: |
           set -euo pipefail
-          case "${GITHUB_EVENT_NAME}" in
-            push)              VERSION="${GITHUB_REF_NAME#v}" ;;
-            workflow_dispatch) VERSION="${INPUT_VERSION}" ;;
-            *)                 VERSION="0.0.0-pr" ;;
-          esac
-          echo "version=${VERSION}" >> "$GITHUB_OUTPUT"
+          version=$(scripts/release-version.sh "${GITHUB_EVENT_NAME}" "${GITHUB_REF_NAME}" "${INPUT_VERSION}")
+          echo "version=${version}" >> "$GITHUB_OUTPUT"
 
       - name: Test
         run: make test
