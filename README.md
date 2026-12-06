@@ -109,7 +109,7 @@ For those releases, run `shasum -a 256 Seiren-X.Y.Z.zip` and compare its first f
 
 ### Updates
 
-At launch and once a day, the app requests `https://api.github.com/repos/yterry/razer-seiren-macos/releases/latest` to learn the latest release's version.
+At launch and once a day, and again within the hour after a failed request, the app requests `https://api.github.com/repos/yterry/razer-seiren-macos/releases/latest` to learn the latest release's version.
 That is its only network request, and it carries no account, identifier or cookie, only what any HTTP client sends: your IP address and a default User-Agent naming the app, its build number and the versions of macOS's networking stack and kernel.
 When the latest release is newer than the running app, the 🎙 menu shows **Version X.Y.Z is available**, which opens that release's page.
 The app does not install anything itself: Homebrew users run the `brew upgrade` line above, and zip users download the new zip.
