@@ -16,7 +16,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, MonitorEngineDelegate,
     // MARK: - State
 
     private var statusItem: NSStatusItem!
-    private let statusMenu = NSMenu()
+    /// Tests read the items `populateStatusMenu()` puts here.
+    let statusMenu = NSMenu()
     private var statusMenuIsOpen = false
     private let statusLineItem = AppDelegate.disabledItem("")
     private let levelMeterItem = AppDelegate.disabledItem("")
@@ -33,6 +34,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, MonitorEngineDelegate,
     let lighting = LightingController()
     let settings: Settings
     private let requestMicrophoneAccess: @MainActor (@escaping @MainActor () -> Void) -> Void
+    private let launchAtLoginStatus: @MainActor () -> SMAppService.Status
     private lazy var updateChecker = UpdateChecker(settings: settings, runningVersion: Self.appVersion)
     var levelSlider: NSSlider?
     var mixerMenu: NSMenu?
@@ -60,14 +62,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate, MonitorEngineDelegate,
 
     // MARK: - Lifecycle
 
-    /// Tests pass engines on fake hardware, their own settings and a
-    /// permission request that never reaches macOS.
+    /// Tests pass engines on fake hardware, their own settings, a
+    /// permission request that never reaches macOS and a fixed login item status.
     init(engine: MonitorEngine, mixer: MixerEngine, settings: Settings,
-         requestMicrophoneAccess: @escaping @MainActor (@escaping @MainActor () -> Void) -> Void) {
+         requestMicrophoneAccess: @escaping @MainActor (@escaping @MainActor () -> Void) -> Void,
+         launchAtLoginStatus: @escaping @MainActor () -> SMAppService.Status) {
         self.engine = engine
         self.mixer = mixer
         self.settings = settings
         self.requestMicrophoneAccess = requestMicrophoneAccess
+        self.launchAtLoginStatus = launchAtLoginStatus
         super.init()
     }
 
@@ -83,7 +87,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, MonitorEngineDelegate,
                 }
             })
         self.init(engine: engine, mixer: MixerEngine(), settings: Settings(),
-                  requestMicrophoneAccess: { AppDelegate.requestMicrophoneAccessThen($0) })
+                  requestMicrophoneAccess: { AppDelegate.requestMicrophoneAccessThen($0) },
+                  launchAtLoginStatus: { SMAppService.mainApp.status })
     }
 
     func applicationDidFinishLaunching(_ notification: Notification) {
@@ -277,7 +282,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, MonitorEngineDelegate,
         levelMeter.setSampling(statusMenuIsOpen && live)
     }
 
-    private func populateStatusMenu() {
+    func populateStatusMenu() {
         let menu = statusMenu
         menu.removeAllItems()
 
@@ -357,7 +362,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, MonitorEngineDelegate,
         // 6. Launch at login (SMAppService, macOS 13+). The status is read on
         //    every menu open, so a change made in System Settings shows up.
         let login = Self.launchAtLoginItem(Self.launchAtLoginState(
-            status: SMAppService.mainApp.status, isAppBundle: Bundle.main.bundleURL.pathExtension == "app"))
+            status: launchAtLoginStatus(), isAppBundle: Bundle.main.bundleURL.pathExtension == "app"))
         login.target = self
         menu.addItem(login)
 
@@ -391,31 +396,39 @@ final class AppDelegate: NSObject, NSApplicationDelegate, MonitorEngineDelegate,
 
     /// Human-readable device + state line for the top of the menu / tooltip.
     private func statusLine() -> String {
-        let device = engine.activeSource?.name ?? Strings.defaultDeviceName
-        if engine.activeSource?.isSeiren == false {
-            switch engine.state {
+        Self.statusLine(state: engine.state, source: engine.activeSource, inputPreference: engine.inputPreference,
+                        deviceHasHeadphoneOutput: engine.deviceHasHeadphoneOutput,
+                        fxAvailable: engine.fxAvailable, otherInputsSupported: engine.otherInputsSupported)
+    }
+
+    static func statusLine(state: MonitorEngine.State, source: MonitorEngine.InputDevice?,
+                           inputPreference: MonitorEngine.InputPreference, deviceHasHeadphoneOutput: Bool,
+                           fxAvailable: Bool, otherInputsSupported: Bool) -> String {
+        let device = source?.name ?? Strings.defaultDeviceName
+        if source?.isSeiren == false {
+            switch state {
             case .running:
-                return engine.inputPreference == .automatic
+                return inputPreference == .automatic
                     ? Strings.statusNoSeirenUsing(device)
                     : Strings.statusProcessing(device)
             case .waiting:
-                return engine.inputPreference == .automatic
+                return inputPreference == .automatic
                     ? Strings.statusNoSeirenWillUse(device)
                     : Strings.statusStandby(device)
             default: break
             }
         }
-        switch engine.state {
+        switch state {
         case .running:
             // A jack-less mic isn't being monitored - its voice is being
             // processed into Seiren FX for other apps. Say that instead.
-            return engine.deviceHasHeadphoneOutput
+            return deviceHasHeadphoneOutput
                 ? Strings.statusMonitoring(device)
                 : Strings.statusProcessing(device)
         case .waiting:
             return Strings.statusAutoWaiting
         case .noDevice:
-            return engine.fxAvailable && engine.otherInputsSupported ? Strings.statusNoMicrophone : Strings.statusNoSeiren
+            return fxAvailable && otherInputsSupported ? Strings.statusNoMicrophone : Strings.statusNoSeiren
         case .needsFX:
             return Strings.statusNeedsFX(device)
         case .permissionDenied:
@@ -423,7 +436,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, MonitorEngineDelegate,
         case .failed:
             return Strings.statusFailed
         case .stopped:
-            return engine.activeSource.map { Strings.statusReady($0.name) } ?? Strings.statusOff
+            return source.map { Strings.statusReady($0.name) } ?? Strings.statusOff
         }
     }
 

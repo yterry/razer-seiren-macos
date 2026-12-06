@@ -1,0 +1,263 @@
+import AppKit
+import CoreAudio
+import XCTest
+@testable import SeirenKit
+@testable import seiren_mac
+
+/// The status line at the top of the menu and the top-level items that
+/// depend on the engine's state. Every app here runs on `FakeAudioHardware`
+/// with a temporary preferences suite and a fixed login item status.
+@MainActor
+final class StatusMenuTests: XCTestCase {
+    private typealias Device = FakeAudioHardware.Device
+
+    private let seiren = Device(id: 10, uid: "seiren-uid", name: "Razer Seiren V3 Pro",
+                                inputStreams: 1, outputStreams: 1)
+    private let mini = Device(id: 11, uid: "mini-uid", name: "Razer Seiren V3 Mini", inputStreams: 1)
+    private let fx = Device(id: 20, uid: MonitorEngine.fxDeviceUID, name: "Seiren FX", inputStreams: 1)
+    private let fxFeeder = Device(id: 21, uid: MonitorEngine.fxFeederUID, name: "Seiren FX Feeder",
+                                  outputStreams: 1, isHidden: true)
+
+    override func tearDown() async throws {
+        // Starting a route sets the globals the RT procs read; restore the
+        // defaults other tests assume.
+        gMonitorEnabled = true
+        gMonitorOutBuffers = 1
+        try await super.tearDown()
+    }
+
+    // MARK: Status text
+
+    private func status(_ state: MonitorEngine.State, source: MonitorEngine.InputDevice? = nil,
+                        inputPreference: MonitorEngine.InputPreference = .automatic,
+                        deviceHasHeadphoneOutput: Bool = true, fxAvailable: Bool = true,
+                        otherInputsSupported: Bool = true) -> String {
+        AppDelegate.statusLine(state: state, source: source, inputPreference: inputPreference,
+                               deviceHasHeadphoneOutput: deviceHasHeadphoneOutput,
+                               fxAvailable: fxAvailable, otherInputsSupported: otherInputsSupported)
+    }
+
+    private let proSource = MonitorEngine.InputDevice(uid: "seiren-uid", name: "Razer Seiren V3 Pro", isSeiren: true)
+    private let miniSource = MonitorEngine.InputDevice(uid: "mini-uid", name: "Razer Seiren V3 Mini", isSeiren: true)
+    private let otherSource = MonitorEngine.InputDevice(uid: "usb-uid", name: "USB Microphone", isSeiren: false)
+
+    func testStatusMonitoringASeiren() {
+        XCTAssertEqual(status(.running, source: proSource), "Monitoring: Razer Seiren V3 Pro")
+    }
+
+    func testStatusProcessingAJacklessSeiren() {
+        XCTAssertEqual(status(.running, source: miniSource, deviceHasHeadphoneOutput: false),
+                       "Processing: Razer Seiren V3 Mini → Seiren FX")
+    }
+
+    func testStatusAutoWaiting() {
+        XCTAssertEqual(status(.waiting, source: proSource), "Auto: waiting for an app to use the mic")
+    }
+
+    func testStatusNoSeiren() {
+        XCTAssertEqual(status(.noDevice, fxAvailable: false), "No Seiren detected")
+        XCTAssertEqual(status(.noDevice, otherInputsSupported: false), "No Seiren detected")
+    }
+
+    func testStatusNoMicrophone() {
+        XCTAssertEqual(status(.noDevice), "No microphone detected")
+    }
+
+    func testStatusNeedsSeirenFX() {
+        XCTAssertEqual(status(.needsFX, source: miniSource, deviceHasHeadphoneOutput: false, fxAvailable: false),
+                       "Razer Seiren V3 Mini needs Seiren FX")
+    }
+
+    func testStatusPermissionDenied() {
+        XCTAssertEqual(status(.permissionDenied), "Microphone access denied")
+    }
+
+    func testStatusFailed() {
+        XCTAssertEqual(status(.failed(kAudioHardwareUnspecifiedError), source: proSource), "Couldn't start audio")
+    }
+
+    func testStatusOffWithAMicrophone() {
+        XCTAssertEqual(status(.stopped, source: proSource), "Ready: Razer Seiren V3 Pro")
+    }
+
+    func testStatusOffWithNoMicrophone() {
+        XCTAssertEqual(status(.stopped), "Monitoring off")
+    }
+
+    func testStatusOtherMicrophoneRunningAutomatically() {
+        XCTAssertEqual(status(.running, source: otherSource), "No Seiren · Seiren FX is using USB Microphone")
+    }
+
+    func testStatusOtherMicrophoneRunningWhenChosen() {
+        XCTAssertEqual(status(.running, source: otherSource, inputPreference: .device(uid: otherSource.uid)),
+                       "Processing: USB Microphone → Seiren FX")
+    }
+
+    func testStatusOtherMicrophoneWaitingAutomatically() {
+        XCTAssertEqual(status(.waiting, source: otherSource), "No Seiren · Seiren FX will use USB Microphone")
+    }
+
+    func testStatusOtherMicrophoneWaitingWhenChosen() {
+        XCTAssertEqual(status(.waiting, source: otherSource, inputPreference: .device(uid: otherSource.uid)),
+                       "Standby: USB Microphone → Seiren FX")
+    }
+
+    // MARK: Top-level menu
+
+    private struct Rig {
+        var app: AppDelegate
+        var audio: FakeAudioHardware
+    }
+
+    private func makeApp(devices: [Device],
+                         microphoneAccess: MonitorEngine.MicrophoneAccess = .granted,
+                         configure: (FakeAudioHardware) -> Void = { _ in }) throws -> Rig {
+        let directory = FileManager.default.temporaryDirectory
+            .appendingPathComponent("SeirenMacTests.StatusMenuTests.\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        let suiteName = directory.appendingPathComponent("defaults").path
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suiteName))
+        let clock = FakeClock()
+        let audio = FakeAudioHardware(devices: devices, clock: clock)
+        configure(audio)
+        let mixerHardware = FakeMixerHardware(devices: [
+            .init(id: 30, uid: MonitorEngine.streamMixDeviceUID, name: "Seiren Stream Mix",
+                  inputStreams: 1, outputStreams: 1),
+        ], clock: clock)
+        let engine = MonitorEngine(microphoneAccess: { microphoneAccess }, hardware: audio, clock: clock)
+        let mixer = MixerEngine(hardware: mixerHardware, clock: clock)
+        let app = AppDelegate(engine: engine, mixer: mixer, settings: Settings(defaults),
+                              requestMicrophoneAccess: { $0() }, launchAtLoginStatus: { .notRegistered })
+        addTeardownBlock { @MainActor in
+            engine.shutdown()
+            mixer.shutdown()
+            UserDefaults(suiteName: suiteName)?.removePersistentDomain(forName: suiteName)
+            try FileManager.default.removeItem(at: directory)
+        }
+        return Rig(app: app, audio: audio)
+    }
+
+    private func menuItems(_ app: AppDelegate) -> [NSMenuItem] {
+        app.populateStatusMenu()
+        return app.statusMenu.items
+    }
+
+    private func index(of title: String, in items: [NSMenuItem],
+                       file: StaticString = #filePath, line: UInt = #line) throws -> Int {
+        try XCTUnwrap(items.firstIndex { $0.title == title }, "no \"\(title)\" in \(items.map(\.title))",
+                      file: file, line: line)
+    }
+
+    private func hasVolumeSlider(_ items: [NSMenuItem]) -> Bool {
+        items.contains { $0.view?.subviews.contains { $0 is PercentSlider } == true }
+    }
+
+    /// The three mode items are present, in order, and only the saved mode is checked.
+    private func assertModeItems(_ items: [NSMenuItem], checked mode: MonitorEngine.Mode,
+                                 file: StaticString = #filePath, line: UInt = #line) {
+        let titles = ["Off", "On — always", "Auto — only while an app uses the mic"]
+        let modes = items.filter { titles.contains($0.title) }
+        XCTAssertEqual(modes.map(\.title), titles, file: file, line: line)
+        XCTAssertEqual(modes.filter { $0.state == .on }.map { $0.representedObject as? String }, [mode.rawValue],
+                       file: file, line: line)
+    }
+
+    func testPermissionDeniedShowsTheSettingsHelperRightAfterTheStatusRows() throws {
+        let app = try makeApp(devices: [seiren], microphoneAccess: .denied).app
+        app.applyMode(.always)
+        XCTAssertEqual(app.engine.state, .permissionDenied)
+
+        let items = menuItems(app)
+
+        XCTAssertEqual(items[0].title, "Microphone access denied")
+        XCTAssertTrue(items[1].isHidden, "the meter row has nothing to show")
+        XCTAssertEqual(items[2].title, "Microphone access is required")
+        XCTAssertFalse(items[2].isEnabled)
+        XCTAssertEqual(items[3].title, "Open Microphone Settings…")
+        XCTAssertEqual(items[3].action, NSSelectorFromString("openMicrophoneSettings"))
+        XCTAssertTrue(items[3].target === app)
+        assertModeItems(items, checked: .always)
+    }
+
+    func testFailedStartShowsTheErrorAndAnEnabledTryAgain() throws {
+        let code = kAudioHardwareUnspecifiedError
+        let app = try makeApp(devices: [seiren]) { $0.startResults = [code] }.app
+        app.applyMode(.always)
+        XCTAssertEqual(app.engine.state, .failed(code))
+
+        let items = menuItems(app)
+
+        XCTAssertEqual(items[0].title, "Couldn't start audio")
+        let error = try index(of: CoreAudioCode.errorDescription(code), in: items)
+        XCTAssertFalse(items[error].isEnabled)
+        let retry = items[error + 1]
+        XCTAssertEqual(retry.title, "Try Again")
+        XCTAssertTrue(retry.isEnabled)
+        XCTAssertEqual(retry.action, NSSelectorFromString("retryAudio"))
+        XCTAssertTrue(retry.target === app)
+        XCTAssertFalse(items.contains { $0.title == "Microphone access is required" })
+        assertModeItems(items, checked: .always)
+    }
+
+    func testFailedSeirenFXStartShowsItsWarningErrorAndTryAgain() throws {
+        let code = kAudioHardwareUnspecifiedError
+        let app = try makeApp(devices: [seiren, fx, fxFeeder]) { $0.startResults = [code] }.app
+        app.applyMode(.always)
+        XCTAssertEqual(app.engine.state, .running)
+        XCTAssertEqual(app.engine.fxRouteFailure, code)
+
+        let items = menuItems(app)
+
+        XCTAssertEqual(items[0].title, "Monitoring: Razer Seiren V3 Pro")
+        XCTAssertEqual(items[2].title, "Seiren FX couldn't start - apps using it hear silence")
+        XCTAssertFalse(items[2].isEnabled)
+        let error = try index(of: CoreAudioCode.errorDescription(code), in: items)
+        XCTAssertGreaterThan(error, 2)
+        XCTAssertEqual(items[error + 1].title, "Try Again")
+        XCTAssertTrue(items[error + 1].isEnabled)
+        XCTAssertEqual(items[error + 1].action, NSSelectorFromString("retryAudio"))
+        assertModeItems(items, checked: .always)
+    }
+
+    func testJacklessSeirenHasNoVolumeSlider() throws {
+        let withJack = try makeApp(devices: [seiren, fx, fxFeeder]).app
+        withJack.applyMode(.auto)
+        XCTAssertTrue(hasVolumeSlider(menuItems(withJack)), "a Seiren with a headphone jack gets the slider")
+
+        let app = try makeApp(devices: [mini, fx, fxFeeder]).app
+        app.applyMode(.auto)
+        XCTAssertEqual(app.engine.activeSource?.name, "Razer Seiren V3 Mini")
+        XCTAssertFalse(app.engine.deviceHasHeadphoneOutput)
+
+        let items = menuItems(app)
+
+        XCTAssertFalse(hasVolumeSlider(items))
+        assertModeItems(items, checked: .auto)
+    }
+
+    func testPendingCrashReportComesFirstFollowedByASeparator() throws {
+        let app = try makeApp(devices: [seiren]).app
+        app.crashReport = FileManager.default.temporaryDirectory.appendingPathComponent("seiren-mac.ips")
+
+        let items = menuItems(app)
+
+        XCTAssertEqual(items.prefix(4).map(\.title),
+                       ["Seiren quit unexpectedly last time", "Copy Crash Report", "Report on GitHub…", "Dismiss"])
+        XCTAssertFalse(items[0].isEnabled)
+        XCTAssertEqual(items[1...3].map(\.action), [NSSelectorFromString("copyCrashReport"),
+                                                   NSSelectorFromString("reportCrashOnGitHub"),
+                                                   NSSelectorFromString("dismissCrashReport")])
+        XCTAssertTrue(items[4].isSeparatorItem)
+        XCTAssertEqual(items[5].title, "Monitoring off")
+        assertModeItems(items, checked: .off)
+    }
+
+    func testExactlyTheSavedModeIsChecked() throws {
+        let app = try makeApp(devices: [seiren]).app
+        assertModeItems(menuItems(app), checked: .off)
+        for mode in [MonitorEngine.Mode.always, .auto, .off] {
+            app.applyMode(mode)
+            assertModeItems(menuItems(app), checked: mode)
+        }
+    }
+}

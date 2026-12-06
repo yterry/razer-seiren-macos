@@ -40,7 +40,7 @@ final class DriverRestartTests: XCTestCase {
         let app = AppDelegate(engine: engine, mixer: mixer, settings: Settings(defaults),
                               requestMicrophoneAccess: { [unowned self] answer in
             if permissionPending { permissionAnswers.append(answer) } else { answer() }
-        })
+        }, launchAtLoginStatus: { .notRegistered })
         addTeardownBlock { @MainActor in
             engine.shutdown()
             mixer.shutdown()
