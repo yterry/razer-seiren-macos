@@ -340,7 +340,7 @@ To file a [bug report](https://github.com/yterry/razer-seiren-macos/issues/new?t
 Click the microphone icon in the menu bar and look near the bottom of the menu.
 
 - If you see **Copy Diagnostics**, choose it, review the text, and paste it into **Diagnostics** on the form.
-  It lists app and Seiren FX versions, audio devices, permissions, engine state and recent events.
+  It lists app and Seiren FX versions, your Seiren settings, audio devices, permissions, engine state and recent events.
   Devices other than Seirens are listed by type only.
 - If **Copy Diagnostics** is missing, enter `not available in my version` in **Diagnostics**.
   For **macOS version**, open the Apple menu and choose **About This Mac**.
