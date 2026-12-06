@@ -137,9 +137,9 @@ public final class LightingSession {
         return txn
     }
 
-    /// Send one command and wait for the device's reply. The first command
-    /// tries each `Framing` candidate until the device answers; later commands
-    /// reuse the winner. When every candidate fails with an I/O error, the
+    /// Send one command and wait for the device's reply. Until the session
+    /// has a framing, a command tries each `Framing` candidate until the device
+    /// answers; later commands reuse the winner. When every candidate fails with an I/O error, the
     /// last error is thrown, because the device was never reached.
     @discardableResult
     public func send(_ make: (UInt8) -> RazerReport) throws -> RazerReport.Reply {
