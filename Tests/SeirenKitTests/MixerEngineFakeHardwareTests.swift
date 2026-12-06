@@ -698,6 +698,24 @@ final class MixerEngineFakeHardwareTests: XCTestCase {
         assertShutdownLeavesNothing(mixer, hardware)
     }
 
+    func testAStallCountsOnceAndTheCountOutlastsTheRestart() {
+        let (hardware, mixer) = makeIdleMixer()
+        startRecording(obs, on: hardware)
+        clock.advance(by: 10)
+        XCTAssertEqual(mixer.routeStalls, 0)
+
+        hardware.callbacksFrozen = true
+        clock.advance(by: 9)
+        XCTAssertEqual(mixer.state, .failed(kAudioHardwareNotRunningError))
+        XCTAssertEqual(mixer.routeStalls, 1)
+
+        hardware.callbacksFrozen = false
+        clock.advance(by: 6)
+        XCTAssertEqual(mixer.state, .running)
+        XCTAssertEqual(mixer.routeStalls, 1)
+        assertShutdownLeavesNothing(mixer, hardware)
+    }
+
     func testCallbacksThatResumeWithinSixSecondsKeepTheRoute() {
         let (hardware, mixer) = makeIdleMixer()
         startRecording(obs, on: hardware)

@@ -20,6 +20,13 @@ extension AppDelegate {
             bundledFX: DriverInstaller.bundledVersion,
             reinstallOffered: needsReinstall,
             updateOffered: DriverInstaller.isBundled && offeredDriverAction == .update)
+        let saved = DiagnosticsSnapshot.SavedSettings(
+            mode: settings.mode, eqEnabled: settings.eqEnabled, eqPreset: settings.eqPreset,
+            noiseSuppression: settings.noiseSuppression, studioAvailable: engine.studioAvailable,
+            monitorLevel: engine.level, autoStandbyEnabled: settings.autoStandbyEnabled,
+            updateCheckEnabled: settings.updateCheckEnabled,
+            launchAtLogin: Self.launchAtLoginDescription(
+                status: launchAtLoginStatus(), isAppBundle: Bundle.main.bundleURL.pathExtension == "app"))
         let engineState = DiagnosticsSnapshot.Engine(
             mode: engine.mode, state: engine.state, inputPreference: engine.inputPreference,
             activeSource: engine.activeSource, routesThroughFX: engine.isRoutingThroughFX,
@@ -28,7 +35,7 @@ extension AppDelegate {
             recordingBundleIDs: engine.recordingBundleIDs)
         let mixerState = DiagnosticsSnapshot.Mixer(
             enabled: mixer.isEnabled, availability: mixer.availability, state: mixer.state,
-            channelCount: mixer.channels.count, diagnostics: mixer.diagnostics)
+            channelCount: mixer.channels.count, stalls: mixer.routeStalls, diagnostics: mixer.diagnostics)
         let lightingState = DiagnosticsSnapshot.Lighting(
             attachedModel: lighting.attachedModel?.name, deviceConnected: lighting.deviceConnected,
             lastError: lighting.lastError)
@@ -46,7 +53,8 @@ extension AppDelegate {
         case kIOHIDAccessTypeDenied: inputMonitoring = "denied"
         default: inputMonitoring = "unknown"
         }
-        return DiagnosticsSnapshot(versions: versions, engine: engineState,
+        return DiagnosticsSnapshot(date: Date(), timeZone: .current, versions: versions,
+                                   settings: saved, engine: engineState,
                                    devices: AudioDevices.diagnosticsDevices(), mixer: mixerState,
                                    lighting: lightingState, microphoneAccess: microphone,
                                    inputMonitoringAccess: inputMonitoring,

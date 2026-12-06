@@ -156,6 +156,10 @@ public final class MixerEngine {
         didSet { if oldValue != state { notify() } }
     }
 
+    /// Mixes torn down because their IOProc stopped being called, over this
+    /// engine's lifetime. For bug reports only.
+    public private(set) var routeStalls = 0
+
     /// Availability is useful even while the feature is off: the menu can offer
     /// installation/update before the user enables the mixer.
     public var availability: State {
@@ -469,6 +473,7 @@ public final class MixerEngine {
         }
         guard clock.uptime - lastCallbackChange >= Self.stallTimeout else { return }
         EventLog.shared.log(category: .mixer, message: "stalled: no callbacks for at least 6 s")
+        routeStalls += 1
         teardown()
         let result = State.failed(kAudioHardwareNotRunningError)
         startFailure = StartFailure.recording(result: result, snapshot: snapshot,

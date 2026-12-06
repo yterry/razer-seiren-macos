@@ -31,6 +31,18 @@ final class LaunchAtLoginTests: XCTestCase {
         }
     }
 
+    func testCopyDiagnosticsDescribesEachStatus() {
+        let expected: [(SMAppService.Status, String)] = [
+            (.enabled, "on"), (.notRegistered, "off"), (.notFound, "off"),
+            (.requiresApproval, "off in System Settings"),
+        ]
+        for (status, text) in expected {
+            XCTAssertEqual(AppDelegate.launchAtLoginDescription(status: status, isAppBundle: true), text, "\(status)")
+            XCTAssertEqual(AppDelegate.launchAtLoginDescription(status: status, isAppBundle: false),
+                           "unavailable outside the packaged app", "\(status)")
+        }
+    }
+
     func testTheMenuItemCarriesTheStateItsTitleAndCheckMarkShow() throws {
         let enabled = AppDelegate.launchAtLoginItem(State(title: "Launch at Login", checked: true, action: .unregister))
         XCTAssertEqual(enabled.title, "Launch at Login")
