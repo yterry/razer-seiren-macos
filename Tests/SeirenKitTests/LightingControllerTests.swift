@@ -25,14 +25,17 @@ final class LightingControllerTests: XCTestCase {
     }
 
     /// Let the main actor run until the delegate has been told `total` times.
+    /// A callback the test set on the recorder keeps running meanwhile.
     private func waitForChanges(_ total: Int, on recorder: Recorder) async {
         guard recorder.changes < total else { return }
         let told = expectation(description: "the delegate is told \(total) times")
+        let previous = recorder.onChange
         recorder.onChange = { [unowned recorder] in
+            previous?()
             if recorder.changes == total { told.fulfill() }
         }
         await fulfillment(of: [told], timeout: 5)
-        recorder.onChange = nil
+        recorder.onChange = previous
     }
 
     /// Apply `state` and let the main actor run until its result is in.
@@ -471,10 +474,14 @@ final class LightingControllerTests: XCTestCase {
         await applyAndSettle(LightingState(effect: .spectrum), to: controller, recorder)
         let told = recorder.changes
 
+        // The delegate is told of the first attempt before its retry is
+        // scheduled, so the device answers from the retry on.
+        recorder.onChange = { [unowned recorder] in
+            guard recorder.changes == told + 1 else { return }
+            XCTAssertEqual(controller.lastError, .noReply)
+            device.reads[.prefixed] = [.reply(status: RazerReport.ReplyStatus.success.rawValue)]
+        }
         controller.reassert(attempts: 5, interval: 0.01)
-        await waitForChanges(told + 1, on: recorder)
-        XCTAssertEqual(controller.lastError, .noReply)
-        device.reads[.prefixed] = [.reply(status: RazerReport.ReplyStatus.success.rawValue)]
         await waitForChanges(told + 2, on: recorder)
         try? await Task.sleep(for: .seconds(0.2))
 
@@ -488,12 +495,18 @@ final class LightingControllerTests: XCTestCase {
         await applyAndSettle(LightingState(effect: .spectrum), to: controller, recorder)
         let told = recorder.changes
 
+        // The delegate is told of the first attempt before its retry is
+        // scheduled, so the change is made while the retry waits out its
+        // interval.
+        let change = LightingState(effect: .static, color: green, brightnessPercent: 80)
+        recorder.onChange = { [unowned recorder] in
+            guard recorder.changes == told + 1 else { return }
+            XCTAssertEqual(controller.lastError, .noReply)
+            Task { @MainActor in controller.apply(change) }
+        }
         controller.reassert(attempts: 3, interval: 0.3)
-        await waitForChanges(told + 1, on: recorder)
-        XCTAssertEqual(controller.lastError, .noReply)
-        // The first attempt failed, so the retry is now waiting out its interval.
-        await applyAndSettle(LightingState(effect: .static, color: green, brightnessPercent: 80),
-                             to: controller, recorder)
+        // Told of the first attempt and of the change.
+        await waitForChanges(told + 2, on: recorder)
         let sends = device.sends.count
         try? await Task.sleep(for: .seconds(0.6))
 
