@@ -169,6 +169,126 @@ final class MenuAccessibilityTests: XCTestCase {
         XCTAssertEqual(slider.cell?.accessibilityValueDescription(), "0%")
     }
 
+    // VoiceOver and Voice Control do not drag a slider: they send the
+    // increment and decrement actions to its cell, and press to a button's cell.
+    // AppKit's own cells handle these, so these tests pin down that behavior.
+
+    func testPercentSliderStepsFivePercentOfAUnitRangeAndSendsItsActionOnce() throws {
+        let recorder = SliderActionRecorder()
+        let slider = PercentSlider(value: 0.5, minValue: 0, maxValue: 1,
+                                   target: recorder, action: #selector(SliderActionRecorder.record(_:)))
+        let cell = try XCTUnwrap(slider.cell)
+
+        cell.accessibilityPerformIncrement()
+        XCTAssertEqual(slider.doubleValue, 0.55, accuracy: 1e-9)
+        XCTAssertEqual(recorder.values.count, 1)
+        XCTAssertEqual(try XCTUnwrap(recorder.values.last), 0.55, accuracy: 1e-9)
+        XCTAssertEqual(cell.accessibilityValueDescription(), "55%")
+
+        slider.doubleValue = 0.5
+        cell.accessibilityPerformDecrement()
+        XCTAssertEqual(slider.doubleValue, 0.45, accuracy: 1e-9)
+        XCTAssertEqual(recorder.values.count, 2)
+        XCTAssertEqual(try XCTUnwrap(recorder.values.last), 0.45, accuracy: 1e-9)
+        XCTAssertEqual(cell.accessibilityValueDescription(), "45%")
+    }
+
+    func testBrightnessSliderStepsFivePointsAndSendsItsActionOncePerStep() throws {
+        // The brightness slider is not continuous: it sends on release, and a
+        // step has no release, so the step itself must send the action.
+        let recorder = SliderActionRecorder()
+        let item = AppDelegate.lightingBrightnessItem(percent: 64, target: recorder)
+        let slider = try XCTUnwrap(item.view?.subviews.compactMap { $0 as? PercentSlider }.first)
+        XCTAssertFalse(slider.isContinuous)
+        let cell = try XCTUnwrap(slider.cell)
+
+        cell.accessibilityPerformIncrement()
+        XCTAssertEqual(slider.doubleValue, 69, accuracy: 1e-9)
+        XCTAssertEqual(recorder.values, [69])
+        XCTAssertEqual(cell.accessibilityValueDescription(), "69%")
+
+        cell.accessibilityPerformDecrement()
+        cell.accessibilityPerformDecrement()
+        XCTAssertEqual(slider.doubleValue, 59, accuracy: 1e-9)
+        XCTAssertEqual(recorder.values, [69, 64, 59])
+        XCTAssertEqual(cell.accessibilityValueDescription(), "59%")
+    }
+
+    func testPercentSliderStepsStopAtTheEndsOfItsRange() throws {
+        let slider = PercentSlider(value: 0.98, minValue: 0, maxValue: 1, target: nil, action: nil)
+        let cell = try XCTUnwrap(slider.cell)
+        cell.accessibilityPerformIncrement()
+        XCTAssertEqual(slider.doubleValue, 1)
+        cell.accessibilityPerformIncrement()
+        XCTAssertEqual(slider.doubleValue, 1)
+        XCTAssertEqual(cell.accessibilityValueDescription(), "100%")
+
+        slider.doubleValue = 0.02
+        cell.accessibilityPerformDecrement()
+        XCTAssertEqual(slider.doubleValue, 0)
+        cell.accessibilityPerformDecrement()
+        XCTAssertEqual(slider.doubleValue, 0)
+        XCTAssertEqual(cell.accessibilityValueDescription(), "0%")
+
+        let percent = PercentSlider(value: 100, minValue: 0, maxValue: 100, target: nil, action: nil)
+        let percentCell = try XCTUnwrap(percent.cell)
+        percentCell.accessibilityPerformIncrement()
+        XCTAssertEqual(percent.doubleValue, 100)
+        percent.doubleValue = 0
+        percentCell.accessibilityPerformDecrement()
+        XCTAssertEqual(percent.doubleValue, 0)
+    }
+
+    func testDisabledPercentSliderIgnoresStepsAndSendsNoAction() throws {
+        let recorder = SliderActionRecorder()
+        let slider = PercentSlider(value: 0.5, minValue: 0, maxValue: 1,
+                                   target: recorder, action: #selector(SliderActionRecorder.record(_:)))
+        slider.isEnabled = false
+        let cell = try XCTUnwrap(slider.cell)
+
+        XCTAssertFalse(cell.accessibilityPerformIncrement())
+        XCTAssertFalse(cell.accessibilityPerformDecrement())
+        XCTAssertEqual(slider.doubleValue, 0.5)
+        XCTAssertEqual(recorder.values, [])
+        XCTAssertEqual(cell.accessibilityValueDescription(), "50%")
+    }
+
+    func testVolumeItemStepReachesTheTargetsLevelChangedWithTheNewValue() throws {
+        let recorder = SliderActionRecorder()
+        let (_, slider) = AppDelegate.volumeItem(level: 0.37, enabled: true, target: recorder)
+        let cell = try XCTUnwrap(slider.cell)
+
+        cell.accessibilityPerformIncrement()
+        XCTAssertEqual(recorder.levels.count, 1)
+        XCTAssertEqual(try XCTUnwrap(recorder.levels.last), 0.42, accuracy: 1e-6)
+        XCTAssertEqual(cell.accessibilityValueDescription(), "42%")
+    }
+
+    func testMixerRowStepAndMutePressReachItsChangedClosure() throws {
+        var changes: [MixerEngine.Channel] = []
+        let row = MixerChannelView(channel: MixerEngine.Channel(source: .voice, name: "Voice", level: 0.7),
+                                   icon: nil) { changes.append($0) }
+        let slider = try XCTUnwrap(row.subviews.compactMap { $0 as? PercentSlider }.first)
+        let sliderCell = try XCTUnwrap(slider.cell)
+
+        sliderCell.accessibilityPerformIncrement()
+        XCTAssertEqual(changes.count, 1)
+        XCTAssertEqual(try XCTUnwrap(changes.last).level, 0.75, accuracy: 1e-6)
+        XCTAssertEqual(try XCTUnwrap(changes.last).muted, false)
+        XCTAssertEqual(sliderCell.accessibilityValueDescription(), "75%")
+
+        let mute = try muteCell(in: row)
+        mute.accessibilityPerformPress()
+        XCTAssertEqual(changes.count, 2)
+        XCTAssertEqual(try XCTUnwrap(changes.last).muted, true)
+        XCTAssertEqual(try XCTUnwrap(changes.last).level, 0.75, accuracy: 1e-6)
+        XCTAssertEqual(mute.accessibilityValue() as? String, "Muted")
+
+        mute.accessibilityPerformPress()
+        XCTAssertEqual(changes.count, 3)
+        XCTAssertEqual(try XCTUnwrap(changes.last).muted, false)
+    }
+
     private func muteCell(in row: MixerChannelView) throws -> NSCell {
         try XCTUnwrap(row.subviews.compactMap { $0 as? NSButton }.first?.cell)
     }
@@ -176,4 +296,17 @@ final class MenuAccessibilityTests: XCTestCase {
     private func caption(in view: NSView) throws -> NSTextField {
         try XCTUnwrap(view.subviews.compactMap { $0 as? NSTextField }.first)
     }
+}
+
+/// Stands in for a slider's target and records the value each action carried.
+/// `levelChanged(_:)` has the name of the selector `AppDelegate.volumeItem`
+/// sends, and `lightingBrightnessChanged(_:)` the one the brightness slider sends.
+@MainActor
+private final class SliderActionRecorder: NSObject {
+    private(set) var values: [Double] = []
+    private(set) var levels: [Double] = []
+
+    @objc func record(_ sender: NSSlider) { values.append(sender.doubleValue) }
+    @objc func lightingBrightnessChanged(_ sender: NSSlider) { values.append(sender.doubleValue) }
+    @objc func levelChanged(_ sender: NSSlider) { levels.append(sender.doubleValue) }
 }
