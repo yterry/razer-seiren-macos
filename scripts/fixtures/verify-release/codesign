@@ -14,6 +14,8 @@ case " $* " in
     ;;
   *' --entitlements '*)
     [[ "$name" == Seiren.app ]] || { echo "unexpected codesign arguments: $*" >&2; exit 2; }
+    # An app signed without --entitlements has none, and codesign prints nothing.
+    if [[ "$SCENARIO" == entitlement-absent ]]; then exit 0; fi
     audio=true
     if [[ "$SCENARIO" == entitlement ]]; then audio=false; fi
     cat <<EOF
@@ -28,6 +30,7 @@ EOF
     team=EXAMPLE123
     if [[ "$SCENARIO" == runtime ]]; then flags='0x0(none)'; fi
     if [[ "$SCENARIO" == team && "$name" == SeirenFX.driver ]]; then team=EXAMPLE456; fi
+    if [[ "$SCENARIO" == team-absent && "$name" == Seiren.app ]]; then team='not set'; fi
     cat >&2 <<EOF
 Executable=$bundle
 CodeDirectory v=20500 size=1234 flags=$flags hashes=32+7 location=embedded

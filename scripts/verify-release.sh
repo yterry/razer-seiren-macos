@@ -18,6 +18,7 @@ fail() {
 }
 
 echo "==> checking ${ZIP}.sha256"
+[[ -f "${ZIP}.sha256" ]] || fail "${ZIP}.sha256 is missing"
 EXPECTED_SHA="$(awk '{print $1}' "${ZIP}.sha256")"
 [[ "${EXPECTED_SHA}" =~ ^[0-9a-f]{64}$ ]] || fail "invalid SHA-256 checksum file"
 ACTUAL_SHA="$(shasum -a 256 "${ZIP}" | awk '{print $1}')"
@@ -30,6 +31,8 @@ DRIVER="${APP}/Contents/Resources/SeirenFX.driver"
 
 echo "==> extracting ${ZIP}"
 ditto -x -k "${ZIP}" "${WORK_DIR}"
+[[ -d "${APP}" ]] || fail "Seiren.app is missing from the archive"
+[[ -d "${DRIVER}" ]] || fail "SeirenFX.driver is missing from the app"
 
 echo "==> verifying app and driver signatures"
 codesign --verify --deep --strict --verbose=2 "${APP}"
@@ -40,9 +43,12 @@ for ARCH in arm64 x86_64; do
   lipo "${APP}/Contents/MacOS/seiren-mac" -verify_arch "${ARCH}"
   lipo "${DRIVER}/Contents/MacOS/SeirenFX" -verify_arch "${ARCH}"
 done
-[[ -f "${APP}/Contents/Resources/en.lproj/Localizable.strings" ]] \
-  || fail "en.lproj/Localizable.strings is missing from the app"
-APP_VERSION="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "${APP}/Contents/Info.plist")"
+for STRINGS in Localizable.strings InfoPlist.strings; do
+  [[ -f "${APP}/Contents/Resources/en.lproj/${STRINGS}" ]] \
+    || fail "en.lproj/${STRINGS} is missing from the app"
+done
+APP_VERSION="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "${APP}/Contents/Info.plist" 2> /dev/null)" \
+  || fail "Info.plist has no CFBundleShortVersionString"
 [[ "${APP_VERSION}" == "${VERSION}" ]] || fail "expected version ${VERSION}, found ${APP_VERSION}"
 
 if [[ "${SIGNED:-false}" == true ]]; then
@@ -57,7 +63,9 @@ if [[ "${SIGNED:-false}" == true ]]; then
 
   echo "==> checking microphone entitlement and hardened runtime"
   codesign --display --entitlements - --xml "${APP}" > "${WORK_DIR}/entitlements.plist"
-  AUDIO_INPUT="$(/usr/libexec/PlistBuddy -c 'Print :com.apple.security.device.audio-input' "${WORK_DIR}/entitlements.plist")"
+  # An app signed without entitlements has no key at all, and Print then fails.
+  AUDIO_INPUT="$(/usr/libexec/PlistBuddy -c 'Print :com.apple.security.device.audio-input' "${WORK_DIR}/entitlements.plist" 2> /dev/null)" \
+    || AUDIO_INPUT=
   [[ "${AUDIO_INPUT}" == true ]] || fail "microphone entitlement is not enabled"
   APP_SIGNATURE="$(codesign --display --verbose=4 "${APP}" 2>&1)"
   grep -Eq '^CodeDirectory .*flags=0x[[:xdigit:]]+\(([^)]*,)?runtime(,|\))' <<< "${APP_SIGNATURE}" \
