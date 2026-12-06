@@ -238,6 +238,71 @@ final class MixerEngineFakeHardwareTests: XCTestCase {
         assertShutdownLeavesNothing(mixer, hardware)
     }
 
+    func testDeviceWithoutTheStreamTheMixNeedsFailsAndRetriesWithBackoff() {
+        // Seiren FX with no input stream, then Stream Mix with no output stream.
+        for (deviceID, missing) in [(fx.id, kAudioObjectPropertyScopeInput),
+                                    (streamMixFeeder.id, kAudioObjectPropertyScopeOutput)] {
+            let (hardware, mixer) = makeIdleMixer()
+            let index = hardware.devices.firstIndex { $0.id == deviceID }!
+            if missing == kAudioObjectPropertyScopeInput {
+                hardware.devices[index].inputStreams = 0
+            } else {
+                hardware.devices[index].outputStreams = 0
+            }
+
+            startRecording(obs, on: hardware)
+
+            XCTAssertEqual(mixer.state, .failed(kAudioHardwareUnsupportedOperationError))
+            XCTAssertEqual(aggregatesCreated(hardware), 1)
+            XCTAssertTrue(hardware.taps.isEmpty)
+            XCTAssertTrue(hardware.aggregates.isEmpty)
+            XCTAssertTrue(hardware.ioProcs.isEmpty)
+            XCTAssertTrue(hardware.runningIOProcs.isEmpty)
+
+            var times = [clock.uptime]
+            times += attemptTimes(3, on: hardware, attemptsMade: { self.aggregatesCreated($0) })
+            let gaps = zip(times.dropFirst(), times).map { $0 - $1 }
+            for (delay, gap) in zip([5.0, 10, 20], gaps) {
+                XCTAssertGreaterThanOrEqual(gap, delay, "after a \(delay) s delay")
+                XCTAssertLessThan(gap, delay + 1.5, "after a \(delay) s delay")
+            }
+            XCTAssertEqual(mixer.state, .failed(kAudioHardwareUnsupportedOperationError))
+            XCTAssertTrue(hardware.taps.isEmpty)
+            XCTAssertTrue(hardware.aggregates.isEmpty)
+            assertShutdownLeavesNothing(mixer, hardware)
+        }
+    }
+
+    func testMissingOwnProcessObjectFailsLogsOnceAndStartsWhenItAppears() {
+        let (hardware, mixer) = makeIdleMixer()
+        let mark = EventLog.shared.recent.last
+        hardware.ownProcess = nil
+
+        startRecording(obs, on: hardware)
+        for _ in 0..<5 { clock.advance(by: 1.5) }
+
+        XCTAssertEqual(mixer.state, .failed(kAudioHardwareBadObjectError))
+        XCTAssertEqual(hardware.calls, [], "nothing may be created without our process object")
+        XCTAssertEqual(mixerMessages(after: mark),
+                       ["start failed: no process object status=\(kAudioHardwareBadObjectError)"])
+
+        hardware.ownProcess = ownProcess.id
+        clock.advance(by: 1.5)
+
+        XCTAssertEqual(mixer.state, .running)
+        XCTAssertEqual(startAttempts(hardware), 1)
+        XCTAssertEqual(hardware.taps.first,
+                       MixerTap(processes: .allExcept([ownProcess.id, obs.id, spotify.id]),
+                                name: "Seiren Mixer: Desktop audio"))
+        XCTAssertEqual(mixerMessages(after: mark), [
+            "start failed: no process object status=\(kAudioHardwareBadObjectError)",
+            "start: 3 channels, 2 taps",
+        ])
+        clock.advance(by: 6)
+        XCTAssertEqual(startAttempts(hardware), 1)
+        assertShutdownLeavesNothing(mixer, hardware)
+    }
+
     // MARK: Retrying a failed start
 
     func testReturningRecorderKeepsTheOriginalRetryDeadline() {
@@ -418,6 +483,64 @@ final class MixerEngineFakeHardwareTests: XCTestCase {
         assertShutdownLeavesNothing(mixer, hardware)
     }
 
+    func testLevelAndMuteChangesWhileRunningKeepTheRoute() {
+        let (hardware, mixer) = makeIdleMixer()
+        startRecording(obs, on: hardware)
+        XCTAssertEqual(mixer.state, .running)
+        let mark = hardware.calls.count
+
+        // What the menu does for each slider movement and mute click.
+        for source: MixerEngine.Source in [.voice, .desktop, .app(bundleID: "com.spotify.client")] {
+            for (level, muted) in [(Float(0.2), false), (0.9, true), (0.5, false)] {
+                mixer.setLevel(level, for: source)
+                mixer.setMuted(muted, for: source)
+                let channel = mixer.channels.first { $0.source == source }
+                XCTAssertEqual(channel?.level, level, "\(source)")
+                XCTAssertEqual(channel?.muted, muted, "\(source)")
+            }
+        }
+        XCTAssertEqual(Array(hardware.calls[mark...]), [], "calls for level and mute changes")
+
+        // Nor does the next poll rebuild the route.
+        clock.advance(by: 3)
+        XCTAssertEqual(mixer.state, .running)
+        XCTAssertEqual(Array(hardware.calls[mark...]), [])
+        assertShutdownLeavesNothing(mixer, hardware)
+    }
+
+    func testRemovingAnAppChannelWhileRunningRestartsOnceWithoutItsTap() {
+        let (hardware, mixer) = makeIdleMixer()
+        startRecording(obs, on: hardware)
+        let mark = hardware.calls.count
+
+        mixer.removeApp(bundleID: "com.spotify.client")
+
+        XCTAssertEqual(mixer.state, .running)
+        XCTAssertEqual(mixer.channels.map(\.source), [.voice, .desktop])
+        XCTAssertEqual(aggregatesDestroyed(hardware, since: mark), 1)
+        XCTAssertEqual(aggregatesCreated(hardware, since: mark), 1)
+        XCTAssertEqual(startAttempts(hardware, since: mark), 1)
+        // Spotify plays into Desktop audio again.
+        XCTAssertEqual(hardware.taps, [
+            MixerTap(processes: .allExcept([ownProcess.id, obs.id]), name: "Seiren Mixer: Desktop audio"),
+        ])
+        assertShutdownLeavesNothing(mixer, hardware)
+    }
+
+    func testRemovingAnAppWithoutAChannelChangesNothing() {
+        let (hardware, mixer) = makeIdleMixer()
+        startRecording(obs, on: hardware)
+        let channels = mixer.channels
+        let mark = hardware.calls.count
+
+        mixer.removeApp(bundleID: "com.hnc.Discord")
+
+        XCTAssertEqual(mixer.channels, channels)
+        XCTAssertEqual(mixer.state, .running)
+        XCTAssertEqual(Array(hardware.calls[mark...]), [])
+        assertShutdownLeavesNothing(mixer, hardware)
+    }
+
     func testFXSampleRateChangeRestartsAtTheNewRate() throws {
         let (hardware, mixer) = makeIdleMixer()
         startRecording(obs, on: hardware)
@@ -484,6 +607,38 @@ final class MixerEngineFakeHardwareTests: XCTestCase {
             MixerTap(processes: .allExcept([ownProcess.id, obs.id, spotify.id]), name: "Seiren Mixer: Desktop audio"),
             MixerTap(processes: .only([spotify.id]), name: "Seiren Mixer: Discord"),
         ])
+        assertShutdownLeavesNothing(mixer, hardware)
+    }
+
+    func testABurstOfProcessListChangesRefreshesOnce300msAfterTheLast() {
+        let (hardware, mixer) = makeIdleMixer()
+        mixer.addApp(bundleID: "com.hnc.Discord", name: "Discord")
+        startRecording(obs, on: hardware)
+        let mark = hardware.calls.count
+        // The 1.5 s poll comes next at this time, so every check below is before it.
+        let poll = clock.uptime + 1.5
+
+        // Discord starts, and the HAL reports it three times within 0.3 s.
+        hardware.processes.append(discord)
+        hardware.fireProcessListChanged()
+        clock.advance(by: 0.125)
+        hardware.fireProcessListChanged()
+        clock.advance(by: 0.125)
+        hardware.fireProcessListChanged()
+
+        // 0.25 s after the last event, past 0.3 s after the first two.
+        clock.advance(by: 0.25)
+        XCTAssertEqual(aggregatesCreated(hardware, since: mark), 0, "no refresh before 0.3 s after the last event")
+        // 0.35 s after the last event.
+        clock.advance(by: 0.1)
+        XCTAssertEqual(aggregatesCreated(hardware, since: mark), 1)
+        XCTAssertEqual(aggregatesDestroyed(hardware, since: mark), 1)
+        XCTAssertEqual(hardware.taps.last, MixerTap(processes: .only([discord.id]), name: "Seiren Mixer: Discord"))
+
+        clock.advance(by: 0.8)
+        XCTAssertLessThan(clock.uptime, poll)
+        XCTAssertEqual(aggregatesCreated(hardware, since: mark), 1, "one refresh for the burst")
+        XCTAssertEqual(mixer.state, .running)
         assertShutdownLeavesNothing(mixer, hardware)
     }
 
@@ -672,14 +827,17 @@ final class MixerEngineFakeHardwareTests: XCTestCase {
     }
 
     /// Advances the clock one 1.5 s poll at a time until `count` more starts
-    /// have been attempted, and returns the time of each.
+    /// have been attempted, and returns the time of each. `attemptsMade`
+    /// counts attempts for starts that fail before the IOProc starts.
     private func attemptTimes(_ count: Int, on hardware: FakeMixerHardware,
-                              file: StaticString = #filePath, line: UInt = #line) -> [TimeInterval] {
+                              file: StaticString = #filePath, line: UInt = #line,
+                              attemptsMade: ((FakeMixerHardware) -> Int)? = nil) -> [TimeInterval] {
+        let made = attemptsMade ?? { self.startAttempts($0) }
         var times: [TimeInterval] = []
-        var attempts = startAttempts(hardware)
+        var attempts = made(hardware)
         for _ in 0..<1000 where times.count < count {
             clock.advance(by: 1.5)
-            let now = startAttempts(hardware)
+            let now = made(hardware)
             XCTAssertLessThanOrEqual(now, attempts + 1, "one attempt per poll", file: file, line: line)
             if now > attempts { times.append(clock.uptime) }
             attempts = now
