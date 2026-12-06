@@ -1,4 +1,5 @@
 import Foundation
+import SeirenKit
 import XCTest
 @testable import seiren_mac
 
@@ -25,6 +26,32 @@ final class FirstRunGuideTests: XCTestCase {
             for action in actions {
                 XCTAssertTrue(visibleText.contains(action), "\(title) should name ‘\(action)’")
             }
+        }
+    }
+
+    /// Every text Troubleshooting quotes, such as "Couldn't start audio", is one the
+    /// app shows: a value in the string table, the text around a value's
+    /// placeholder ("needs Seiren FX" in "%@ needs Seiren FX"), or the words
+    /// before the code in the Core Audio error line.
+    func testTroubleshootingQuotesTextTheAppShows() throws {
+        let table = readme.deletingLastPathComponent().appendingPathComponent("Resources/en.lproj/Localizable.strings")
+        let strings = try XCTUnwrap(PropertyListSerialization.propertyList(from: Data(contentsOf: table), format: nil)
+                                        as? [String: String])
+        var shown = Set(strings.values.flatMap { value in
+            value.split(separator: #/%(?:\d+\$)?l{0,2}[@ds]/#).map { $0.trimmingCharacters(in: .whitespaces) }
+        })
+        shown.insert(CoreAudioCode.errorDescription(-50).replacingOccurrences(of: " -50", with: ""))
+        let guide = try AttributedString(markdown: section("Troubleshooting"))
+        // Code such as `seiren-probe listen "Seiren FX"` quotes command arguments, not menu text.
+        let prose = guide.runs.map { run -> String in
+            let isCode = run.inlinePresentationIntent?.contains(.code) == true
+                || run.presentationIntent?.components.contains { if case .codeBlock = $0.kind { true } else { false } } == true
+            return isCode ? "\n" : String(guide[run.range].characters)
+        }.joined()
+        let quotes = Set(prose.matches(of: #/"([^"\n]+)"/#).map { String($0.1) })
+        XCTAssertGreaterThan(quotes.count, 10, "Expected the quoted menu texts in Troubleshooting")
+        for quote in quotes.sorted() {
+            XCTAssertTrue(shown.contains(quote), "Troubleshooting quotes text the app never shows: \(quote)")
         }
     }
 

@@ -293,6 +293,16 @@ Your choice is remembered and re-applied whenever the mic reconnects, because th
 - CLI equivalent for scripting and diagnostics, from a source checkout: `swift run seiren-probe lighting`.
 - How the protocol was recovered from Synapse's own lighting engine (no USB capture involved): [`docs/PROTOCOL.md`](docs/PROTOCOL.md) §5.
 
+### Launch at Login
+
+Choose **🎙 → Launch at Login** to have Seiren open when you log in; a checkmark shows that it is on, and choosing it again turns it off.
+The item can show two other states:
+
+- **Launch at Login (needs approval)** means Seiren is a login item but is switched off in System Settings.
+  Choose it to open the Login Items page of System Settings, then turn Seiren on there.
+- **Launch at Login (packaged app only)** is grayed out in a build run with `swift run seiren-mac` or `.build/release/seiren-mac`.
+  macOS registers only an app bundle as a login item, so use the packaged **Seiren.app** to launch at login.
+
 ### Why monitoring is software
 
 macOS blocks every route to the Seiren's hardware sidetone, so the app copies the mic to your headphones itself, which adds about one audio buffer (a few milliseconds) of delay.
@@ -354,7 +364,7 @@ Click the microphone icon in the menu bar and look near the bottom of the menu.
 
 ### "Couldn't start audio"
 
-- If the menu says "Couldn't start audio" or "Audio error", note the error message or number.
+- If the menu says "Couldn't start audio", note the line below it that starts with "Core Audio error" and the code after it.
   If you see **Try Again**, choose it.
 - If audio still does not start, unplug the Seiren, plug it back in and wait a few seconds.
 - Check that the Seiren is listed under **System Settings → Sound → Input**.
@@ -483,6 +493,7 @@ swift build
 ### Run the tests / dev build
 
 ```sh
+make test                          # every check a pull request must pass: release scripts, driver, swift test
 swift test                         # unit tests (SeirenKit and the app)
 bash scripts/test-driver.sh        # SeirenFX driver tests
 swift run seiren-mac               # debug build of the menu-bar app
@@ -501,7 +512,7 @@ How the app is put together is in [`CONTRIBUTING.md`](CONTRIBUTING.md).
 ## Roadmap
 
 Planned work is tracked in the [issue tracker](https://github.com/yterry/razer-seiren-macos/issues), and shipped versions are on the [releases page](https://github.com/yterry/razer-seiren-macos/releases).
-See [`docs/CREATOR_DESIGN.md`](docs/CREATOR_DESIGN.md) for the full design.
+[`docs/CREATOR_DESIGN.md`](docs/CREATOR_DESIGN.md) records the original design for the creator features; its status note lists what shipped differently.
 
 ## Credits & prior art
 

@@ -2,7 +2,22 @@
 
 **Evolving `seiren-mac` from a headphone-monitor utility into a holistic Razer Seiren creator app on macOS**
 
-Status: design / decision document · Target package: `seiren-mac` (SwiftPM, Swift 6, macOS 13+, unsigned, no-build-step)
+> **Status: historical.**
+> This document records the design as it was written before the 1.0.0 release, first committed on 2026-06-21, and is not kept up to date.
+> The [README](../README.md) describes how the app behaves today.
+> What shipped differently:
+>
+> - **Signed releases.** Releases are signed with a Developer ID and notarized by Apple, starting with v1.1.0, so the "unsigned" invariant below no longer holds.
+> - **EQ and noise suppression reach other apps through Seiren FX**, the bundled virtual audio device, so they are not monitor-only.
+>   Seiren FX is a separate C driver bundle, built with `scripts/build-driver.sh` and installed from the menu with one admin prompt.
+> - **Lighting shipped** for the V3 Pro's Chroma ring.
+>   Its protocol came from Synapse's own lighting-engine code, so no Windows HID capture was needed ([`PROTOCOL.md` §5](PROTOCOL.md#5-lighting-razer-device25-chroma---confirmed-from-synapses-own-code)).
+>   `LightingController.swift` and `RazerLighting.swift` send it; `SeirenController` and the `commands` bytes in `devices/*.json` play no part.
+> - **The Stream Mixer shipped**; §7.1 describes it as built.
+> - **Planned and never created:** `AudioPipeline.swift` (the real-time DSP is the C target `Sources/SeirenDSP`) and the `LightingTable` type.
+>   `Package.swift` has two C targets, `RNNoise` and `SeirenDSP`, besides the Swift ones, where the closing note counts three pure-Swift targets.
+
+Original status: design / decision document · Target package: `seiren-mac` (SwiftPM, Swift 6, macOS 13+, unsigned, no-build-step)
 Audience: maintainer + contributors · Supersedes: scattered per-feature notes
 
 ---

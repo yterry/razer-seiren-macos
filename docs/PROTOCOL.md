@@ -167,8 +167,10 @@ that changes with the payload.
    channel and locate the on/off byte.
 
 Record for ON and OFF: report ID, feature-vs-output, full payload, and any
-handshake prefix. Put them in the model JSON (see `CONTRIBUTING.md`); `hex` is the
-payload **after** the report ID.
+handshake prefix. Put them in the `commands` object of the model's `devices/*.json`
+(see [`CONTRIBUTING.md`](../CONTRIBUTING.md#what-devicesjson-is-and-isnt-for)); `hex` is the
+payload **after** the report ID. The app does not send these bytes today: they are
+kept for a future hardware-sidetone path.
 
 ## 4. macOS specifics / risks
 
@@ -286,7 +288,7 @@ From Razer's public device manifest
 ### 5.5 Verifying on hardware
 
 1. `swift run seiren-probe lighting` - read-only; the reported serial must match
-   the device sticker (Synapse logged `UC2618L08100451` for this unit).
+   the device sticker (Synapse logged `<unit serial>` for this unit).
    **✓ Verified 2026-08-05**: firmware v1.0, serial match, mode 0, and the
    brightness read back the value Synapse had last written - the full report
    stack (framing, checksum, reply parsing) is confirmed end to end.
