@@ -2,13 +2,15 @@ import XCTest
 import IOKit
 @testable import SeirenKit
 
-/// Hardware-free behavior of the app-level controller: state bookkeeping, the
-/// wake-time `reassert()` contract, and its retry policy. The HID send path
-/// itself is verified on real hardware via `seiren-probe lighting`.
+/// Hardware-free behavior of the lighting send path and the app-level
+/// controller: framing calibration, reply polling and errors on a
+/// `FakeLightingDevice`, hotplug through a `FakeLightingManager`, state
+/// bookkeeping, the wake-time `reassert()` contract, and its retry policy.
 ///
-/// None of these tests call `start()`, so no IOKit callbacks can fire and
-/// `currentDevice` is guaranteed nil - `.noDevice` outcomes are deterministic
-/// whether or not a mic is attached to the test machine.
+/// No test opens a HID device. The tests on the real `LightingController()`
+/// never call `start()`, so no IOKit callbacks can fire and `.noDevice`
+/// outcomes are deterministic whether or not a mic is attached to the test
+/// machine.
 @MainActor
 final class LightingControllerTests: XCTestCase {
 
@@ -91,6 +93,213 @@ final class LightingControllerTests: XCTestCase {
         let controller = LightingController(models: [mini])
         XCTAssertNil(controller.attachedModel)
         XCTAssertFalse(controller.deviceConnected)
+    }
+
+    // MARK: Session on a fake device
+
+    private typealias Framing = LightingSession.Framing
+    private let allFramings = LightingSession.Framing.allCases
+    private let green = RGB(0, 255, 0)
+
+    /// The 64-byte body the session must send for a command, at the
+    /// transaction ID it actually used.
+    private func expectedBody(_ sent: FakeLightingDevice.Send,
+                              _ make: (UInt8) -> RazerReport) -> [UInt8] {
+        make(sent.body[1]).encoded()
+    }
+
+    func testFirstFramingAnswersEachCommandWithOneSend() throws {
+        let device = FakeLightingDevice(answering: [.prefixed])
+        let session = try LightingSession(device: device)
+
+        try session.setEffect(.static, colors: [green])
+        try session.setBrightness(percent: 80)
+
+        XCTAssertEqual(session.framing, .prefixed)
+        XCTAssertEqual(device.sends.map(\.framing), [.prefixed, .prefixed])
+        XCTAssertEqual(device.sends[0].body,
+                       expectedBody(device.sends[0]) { RazerCommand.setEffect(.static, colors: [self.green], txn: $0) })
+        XCTAssertEqual(device.sends[1].body,
+                       expectedBody(device.sends[1]) { RazerCommand.setBrightness(percent: 80, txn: $0) })
+        XCTAssertNotEqual(device.sends[0].body[1], device.sends[1].body[1],
+                          "each command gets its own transaction ID")
+        XCTAssertEqual(device.openCount, 1)
+    }
+
+    func testFramingFoundByTheFirstCommandIsKeptForTheNext() throws {
+        let device = FakeLightingDevice(answering: [.prefixedTrimmed])
+        let session = try LightingSession(device: device)
+
+        try session.setEffect(.spectrum)
+        XCTAssertEqual(device.sends.map(\.framing), [.prefixed, .bare, .prefixedTrimmed])
+        try session.setBrightness(percent: 50)
+
+        XCTAssertEqual(device.sends.map(\.framing),
+                       [.prefixed, .bare, .prefixedTrimmed, .prefixedTrimmed])
+        XCTAssertEqual(session.framing, .prefixedTrimmed)
+    }
+
+    func testSilentDeviceEndsInNoReplyAfterThirtyPollsPerFraming() throws {
+        let device = FakeLightingDevice(answering: [])
+        let session = try LightingSession(device: device)
+
+        XCTAssertThrowsError(try session.setEffect(.spectrum)) { error in
+            XCTAssertEqual(error as? LightingError, .noReply)
+        }
+        XCTAssertEqual(device.sends.map(\.framing), allFramings)
+        XCTAssertEqual(device.readCount, 120)
+        XCTAssertEqual(device.waits, Array(repeating: 5_000, count: 120))
+        XCTAssertNil(session.framing)
+    }
+
+    func testNotPermittedIsPermissionDeniedOnTheFirstCall() throws {
+        let closed = FakeLightingDevice()
+        closed.openResult = kIOReturnNotPermitted
+        XCTAssertThrowsError(try LightingSession(device: closed)) { error in
+            XCTAssertEqual(error as? LightingError, .permissionDenied)
+        }
+        XCTAssertTrue(closed.sends.isEmpty)
+
+        let refusing = FakeLightingDevice()
+        for framing in allFramings { refusing.sendFailures[framing] = kIOReturnNotPermitted }
+        let session = try LightingSession(device: refusing)
+        XCTAssertThrowsError(try session.setEffect(.spectrum)) { error in
+            XCTAssertEqual(error as? LightingError, .permissionDenied)
+        }
+        XCTAssertEqual(refusing.sends.count, 1, "no other framing can fix a denied access")
+    }
+
+    func testIOErrorOnEveryFramingIsReportedWithItsCode() throws {
+        let unsent = FakeLightingDevice()
+        for framing in allFramings { unsent.sendFailures[framing] = kIOReturnNoDevice }
+        XCTAssertThrowsError(try LightingSession(device: unsent).setEffect(.spectrum)) { error in
+            XCTAssertEqual(error as? LightingError, .io(kIOReturnNoDevice))
+        }
+        XCTAssertEqual(unsent.sends.map(\.framing), allFramings)
+        XCTAssertEqual(unsent.readCount, 0)
+
+        let unread = FakeLightingDevice(answering: [])
+        for framing in allFramings { unread.reads[framing] = [.failure(kIOReturnNoDevice)] }
+        XCTAssertThrowsError(try LightingSession(device: unread).setEffect(.spectrum)) { error in
+            XCTAssertEqual(error as? LightingError, .io(kIOReturnNoDevice))
+        }
+        XCTAssertEqual(unread.readCount, 4, "a failed read ends that framing's poll")
+    }
+
+    func testIOErrorOnOneFramingOnlyDisqualifiesThatFraming() throws {
+        let device = FakeLightingDevice(answering: [.bare])
+        device.sendFailures[.prefixed] = kIOReturnBadArgument
+        let session = try LightingSession(device: device)
+
+        try session.setEffect(.static, colors: [green])
+        try session.setBrightness(percent: 80)
+
+        XCTAssertEqual(device.sends.map(\.framing), [.prefixed, .bare, .bare])
+        XCTAssertEqual(session.framing, .bare)
+
+        let silent = FakeLightingDevice(answering: [])
+        silent.sendFailures[.prefixed] = kIOReturnBadArgument
+        XCTAssertThrowsError(try LightingSession(device: silent).setEffect(.spectrum)) { error in
+            XCTAssertEqual(error as? LightingError, .noReply,
+                           "a framing that went out and got no answer is not an I/O error")
+        }
+    }
+
+    func testIOErrorAfterCalibrationIsReportedAtOnce() throws {
+        let device = FakeLightingDevice(answering: [.prefixed])
+        let session = try LightingSession(device: device)
+        try session.setEffect(.spectrum)
+
+        device.sendFailures[.prefixed] = kIOReturnNoDevice
+        XCTAssertThrowsError(try session.setBrightness(percent: 80)) { error in
+            XCTAssertEqual(error as? LightingError, .io(kIOReturnNoDevice))
+        }
+        XCTAssertEqual(device.sends.map(\.framing), [.prefixed, .prefixed])
+    }
+
+    func testBusyAndOtherTransactionRepliesKeepThePollGoing() throws {
+        let device = FakeLightingDevice()
+        device.reads[.prefixed] = [.otherTransaction, .reply(status: RazerReport.ReplyStatus.busy.rawValue),
+                                   .nothing, .reply(status: RazerReport.ReplyStatus.success.rawValue)]
+        let session = try LightingSession(device: device)
+
+        try session.setEffect(.spectrum)
+
+        XCTAssertEqual(device.sends.count, 1)
+        XCTAssertEqual(device.readCount, 4)
+        XCTAssertEqual(session.framing, .prefixed)
+    }
+
+    func testFailureStatusIsARejection() throws {
+        let device = FakeLightingDevice()
+        device.reads[.prefixed] = [.reply(status: RazerReport.ReplyStatus.failure.rawValue)]
+        let session = try LightingSession(device: device)
+
+        XCTAssertThrowsError(try session.setEffect(.spectrum)) { error in
+            XCTAssertEqual(error as? LightingError,
+                           .deviceRejected(RazerReport.ReplyStatus.failure.rawValue))
+        }
+        XCTAssertEqual(device.sends.count, 1)
+    }
+
+    // MARK: Controller on a fake manager
+
+    func testAttachingChromaDeviceAppliesTheDesiredState() throws {
+        let hid = FakeLightingManager()
+        let controller = LightingController(hid: hid)
+        let recorder = Recorder()
+        controller.delegate = recorder
+        controller.start()
+        controller.apply(LightingState(effect: .static, color: green, brightnessPercent: 80))
+        XCTAssertEqual(controller.lastError, .noDevice)
+
+        let device = FakeLightingDevice()
+        hid.attach(device)
+
+        XCTAssertTrue(controller.deviceConnected)
+        XCTAssertEqual(controller.attachedModel?.pid, 0x058E)
+        XCTAssertNil(controller.lastError)
+        XCTAssertEqual(device.sends.count, 2)
+        XCTAssertEqual(device.sends[0].body,
+                       expectedBody(device.sends[0]) { RazerCommand.setEffect(.static, colors: [self.green], txn: $0) })
+        XCTAssertEqual(device.sends[1].body,
+                       expectedBody(device.sends[1]) { RazerCommand.setBrightness(percent: 80, txn: $0) })
+
+        let changes = recorder.changes
+        hid.remove(device)
+
+        XCTAssertFalse(controller.deviceConnected)
+        XCTAssertNil(controller.attachedModel)
+        XCTAssertEqual(recorder.changes, changes + 1)
+        XCTAssertEqual(controller.desiredState?.brightnessPercent, 80,
+                       "the choice survives the unplug for the next attach")
+    }
+
+    func testAttachWithoutDesiredStateSendsNothing() {
+        let hid = FakeLightingManager()
+        let controller = LightingController(hid: hid)
+        controller.start()
+
+        let device = FakeLightingDevice()
+        hid.attach(device)
+
+        XCTAssertTrue(controller.deviceConnected)
+        XCTAssertEqual(device.openCount, 0, "an unconfigured device is never opened")
+        XCTAssertTrue(device.sends.isEmpty)
+        XCTAssertNil(controller.lastError)
+    }
+
+    func testIOErrorOnTheAttachedDeviceReachesLastError() {
+        let hid = FakeLightingManager()
+        let controller = LightingController(hid: hid)
+        controller.start()
+        let device = FakeLightingDevice()
+        for framing in allFramings { device.sendFailures[framing] = kIOReturnNoDevice }
+        hid.attach(device)
+
+        controller.apply(LightingState(effect: .spectrum))
+
+        XCTAssertEqual(controller.lastError, .io(kIOReturnNoDevice))
     }
 
     func testWakeRetryPolicy() {
