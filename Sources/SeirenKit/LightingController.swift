@@ -51,7 +51,7 @@ public final class LightingSession {
         }
     }
 
-    private let device: IOHIDDevice
+    private let device: any LightingHIDDevice
     private var opened = false
     private var txn: UInt8 = 0
     /// Resolved by the first successful exchange; nil while uncalibrated.
@@ -61,9 +61,14 @@ public final class LightingSession {
 
     /// Wrap (and open) a HID device. Fails with `.permissionDenied` when Input
     /// Monitoring hasn't been granted to the calling binary.
-    public init(device: IOHIDDevice) throws {
+    public convenience init(device: IOHIDDevice) throws {
+        try self.init(device: IOKitLightingDevice(device))
+    }
+
+    /// The same session over any `LightingHIDDevice`. Tests pass a fake.
+    package init(device: any LightingHIDDevice) throws {
         self.device = device
-        let r = IOHIDDeviceOpen(device, 0)   // 0 = kIOHIDOptionsTypeNone
+        let r = device.open()
         guard r == kIOReturnSuccess || r == kIOReturnExclusiveAccess else {
             throw r == kIOReturnNotPermitted
                 ? LightingError.permissionDenied : LightingError.io(r)
@@ -71,7 +76,7 @@ public final class LightingSession {
         opened = (r == kIOReturnSuccess)
     }
 
-    deinit { if opened { IOHIDDeviceClose(device, 0) } }
+    deinit { if opened { device.close() } }
 
     /// True when this HID device (collection) carries the Razer vendor channel.
     /// macOS splits every top-level collection of the mic's HID interface into
@@ -131,63 +136,64 @@ public final class LightingSession {
 
     /// Send one command and wait for the device's reply. The first command
     /// tries each `Framing` candidate until the device answers; later commands
-    /// reuse the winner.
+    /// reuse the winner. When every candidate fails with an I/O error, the
+    /// last error is thrown, because the device was never reached.
     @discardableResult
     public func send(_ make: (UInt8) -> RazerReport) throws -> RazerReport.Reply {
         let report = make(nextTxn())
         let candidates = framing.map { [$0] } ?? Framing.allCases
+        // A size the kernel rejects just disqualifies that framing candidate.
+        var failures: [IOReturn] = []
         for candidate in candidates {
-            if let reply = try attempt(report, using: candidate) {
+            switch try attempt(report, using: candidate) {
+            case .reply(let reply):
                 framing = candidate
                 guard reply.isSuccess else {
                     throw LightingError.deviceRejected(reply.status)
                 }
                 return reply
+            case .silent:
+                break
+            case .failed(let code):
+                failures.append(code)
             }
+        }
+        if failures.count == candidates.count, let code = failures.last {
+            throw LightingError.io(code)
         }
         throw LightingError.noReply
     }
 
-    /// One SET_REPORT + reply-poll round with a specific framing. Returns nil
-    /// when the device stays silent (so calibration can move on); throws only
-    /// for hard errors.
-    private func attempt(_ report: RazerReport, using framing: Framing) throws
-        -> RazerReport.Reply? {
+    private enum Outcome {
+        case reply(RazerReport.Reply)
+        /// The report went out and no matching reply came back.
+        case silent
+        /// SET_REPORT or GET_REPORT failed with this code.
+        case failed(IOReturn)
+    }
+
+    /// One SET_REPORT + reply-poll round with a specific framing. Throws only
+    /// when access is denied, which no other framing can fix.
+    private func attempt(_ report: RazerReport, using framing: Framing) throws -> Outcome {
         let wire = framing.wireBytes(for: report.encoded())
-        let r = wire.withUnsafeBufferPointer {
-            IOHIDDeviceSetReport(device, kIOHIDReportTypeFeature,
-                                 CFIndex(SeirenV3ProLighting.hidReportID),
-                                 $0.baseAddress!, wire.count)
-        }
+        let r = device.setFeatureReport(wire, reportID: SeirenV3ProLighting.hidReportID)
         if r == kIOReturnNotPermitted { throw LightingError.permissionDenied }
-        // A size the kernel rejects just disqualifies this framing candidate.
-        guard r == kIOReturnSuccess else {
-            if self.framing != nil { throw LightingError.io(r) }
-            return nil
-        }
+        guard r == kIOReturnSuccess else { return .failed(r) }
 
         // Poll for the echoed reply (~5 ms cadence, like Synapse, which
         // retries up to 30 times). BUSY (0x01) means "still processing" -
         // keep polling, it is not a rejection.
         for _ in 0..<30 {
-            usleep(5_000)
-            var buf = [UInt8](repeating: 0, count: RazerReport.bodyLength + 1)
-            var len = CFIndex(buf.count)
-            let g = buf.withUnsafeMutableBufferPointer {
-                IOHIDDeviceGetReport(device, kIOHIDReportTypeFeature,
-                                     CFIndex(SeirenV3ProLighting.hidReportID),
-                                     $0.baseAddress!, &len)
-            }
+            device.wait(microseconds: 5_000)
+            let (g, buf) = device.getFeatureReport(reportID: SeirenV3ProLighting.hidReportID,
+                                                   maxLength: RazerReport.bodyLength + 1)
             if g == kIOReturnNotPermitted { throw LightingError.permissionDenied }
-            guard g == kIOReturnSuccess else {
-                if self.framing != nil { throw LightingError.io(g) }
-                return nil
-            }
-            let read = Self.parseRead(from: buf, length: len, matching: report, framing: framing)
+            guard g == kIOReturnSuccess else { return .failed(g) }
+            let read = Self.parseRead(from: buf, length: buf.count, matching: report, framing: framing)
             lastRead = read.bytes
-            if let reply = read.reply { return reply }
+            if let reply = read.reply { return .reply(reply) }
         }
-        return nil
+        return .silent
     }
 
     /// Keep the bytes GET_REPORT returned for diagnostics. A matching, non-busy
@@ -292,8 +298,8 @@ public struct LightingState: Equatable, Sendable {
 /// re-asserted every attach, like the monitor engine does for monitoring.
 ///
 /// `@MainActor` is the real confinement, not a convenience: the IOHIDManager
-/// is scheduled on the main run loop, so the C hotplug callbacks below arrive
-/// on the main thread and re-enter the actor via `assumeIsolated`.
+/// is scheduled on the main run loop, so its C hotplug callbacks arrive on
+/// the main thread and re-enter the actor via `assumeIsolated`.
 @MainActor
 public final class LightingController {
     public weak var delegate: LightingControllerDelegate?
@@ -311,49 +317,38 @@ public final class LightingController {
     /// The state to keep asserted, or nil to leave the device untouched.
     public private(set) var desiredState: LightingState?
 
-    private let manager: IOHIDManager
+    private let hid: any LightingHIDManager
     private let models: [DeviceModel]
     /// Vendor usage pages of the Chroma-capable models (the send path).
     private let usagePages: Set<Int>
-    private var currentDevice: IOHIDDevice?
+    private var currentDevice: (any LightingHIDDevice)?
     /// Every attached HID collection that belongs to a registry model. One mic
     /// can surface as several IOHIDDevices (macOS may split its top-level
     /// collections), so `attachedModel` is derived from what remains rather
     /// than cleared on the first removal.
-    private var attachedDevices: [IOHIDDevice] = []
+    private var attachedDevices: [any LightingHIDDevice] = []
     /// Monotonic token: a newer apply()/reassert() invalidates any retry chain
     /// still scheduled by an older reassert, so stale retries can't overwrite
     /// a fresher user choice or pile up after repeated wakes.
     private var assertGeneration = 0
 
-    public init(models: [DeviceModel] = DeviceRegistry.all()) {
-        self.models = models
-        usagePages = Set(models.filter(\.chromaLighting).map { Int($0.hidUsagePage) })
-        manager = IOHIDManagerCreate(kCFAllocatorDefault, 0)
+    public convenience init(models: [DeviceModel] = DeviceRegistry.all()) {
+        self.init(models: models, hid: IOKitLightingManager())
     }
 
+    /// The same controller over any `LightingHIDManager`. Tests pass a fake.
+    package init(models: [DeviceModel] = DeviceRegistry.all(), hid: any LightingHIDManager) {
+        self.models = models
+        usagePages = Set(models.filter(\.chromaLighting).map { Int($0.hidUsagePage) })
+        self.hid = hid
+    }
+
+    /// Start tracking hotplug. Nothing opens a device until `apply` or an
+    /// attach with a desired state, so users who never touch Lighting never
+    /// see the Input Monitoring prompt.
     public func start() {
-        IOHIDManagerSetDeviceMatching(
-            manager, [kIOHIDVendorIDKey: SeirenController.razerVendorID] as CFDictionary)
-        let ctx = Unmanaged.passUnretained(self).toOpaque()
-        IOHIDManagerRegisterDeviceMatchingCallback(manager, { context, _, _, device in
-            guard let context else { return }
-            let controller = Unmanaged<LightingController>.fromOpaque(context)
-                .takeUnretainedValue()
-            MainActor.assumeIsolated { controller.attached(device) }
-        }, ctx)
-        IOHIDManagerRegisterDeviceRemovalCallback(manager, { context, _, _, device in
-            guard let context else { return }
-            let controller = Unmanaged<LightingController>.fromOpaque(context)
-                .takeUnretainedValue()
-            MainActor.assumeIsolated { controller.removed(device) }
-        }, ctx)
-        IOHIDManagerScheduleWithRunLoop(manager, CFRunLoopGetMain(),
-                                        CFRunLoopMode.defaultMode.rawValue)
-        // Deliberately no IOHIDManagerOpen here: matching callbacks work
-        // without it, and it is the *device* open that trips the Input
-        // Monitoring permission. Deferring that to `assertDesiredState()` means
-        // users who never touch Lighting never see the TCC prompt.
+        hid.start(attached: { [weak self] in self?.attached($0) },
+                  removed: { [weak self] in self?.removed($0) })
     }
 
     /// Apply (and remember) a lighting state. Passing the state again after a
@@ -403,7 +398,7 @@ public final class LightingController {
         }
     }
 
-    private func attached(_ device: IOHIDDevice) {
+    private func attached(_ device: any LightingHIDDevice) {
         guard let model = Self.model(of: device, in: models)
         else { return }   // some other Razer device (keyboard/mouse) - ignore
         attachedDevices.append(device)
@@ -411,9 +406,7 @@ public final class LightingController {
         // opened or written to. Each top-level HID collection arrives as its
         // own device; only the Razer vendor-channel one takes control reports.
         if model.chromaLighting,
-           usagePages.contains(where: {
-               LightingSession.carriesRazerChannel(device, usagePage: $0)
-           }) {
+           usagePages.contains(where: device.carriesUsagePage) {
             currentDevice = device
             deviceConnected = true
             refreshAttachedModel()
@@ -424,7 +417,7 @@ public final class LightingController {
         notify()
     }
 
-    private func removed(_ device: IOHIDDevice) {
+    private func removed(_ device: any LightingHIDDevice) {
         guard let index = attachedDevices.firstIndex(where: { $0 === device })
         else { return }
         attachedDevices.remove(at: index)
@@ -437,9 +430,8 @@ public final class LightingController {
     }
 
     /// The registry model for a HID device's product ID, if any.
-    private static func model(of device: IOHIDDevice, in models: [DeviceModel]) -> DeviceModel? {
-        guard let pid = IOHIDDeviceGetProperty(device, kIOHIDProductIDKey as CFString) as? Int
-        else { return nil }
+    private static func model(of device: any LightingHIDDevice, in models: [DeviceModel]) -> DeviceModel? {
+        guard let pid = device.productID else { return nil }
         return models.first { Int($0.pid) == pid }
     }
 
