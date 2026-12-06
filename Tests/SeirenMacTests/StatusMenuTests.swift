@@ -34,7 +34,8 @@ final class StatusMenuTests: XCTestCase {
                         otherInputsSupported: Bool = true) -> String {
         AppDelegate.statusLine(state: state, source: source, inputPreference: inputPreference,
                                deviceHasHeadphoneOutput: deviceHasHeadphoneOutput,
-                               fxAvailable: fxAvailable, otherInputsSupported: otherInputsSupported)
+                               fxAvailable: fxAvailable, otherInputsSupported: otherInputsSupported,
+                               driverChangeInProgress: false)
     }
 
     private let proSource = MonitorEngine.InputDevice(uid: "seiren-uid", name: "Razer Seiren V3 Pro", isSeiren: true)

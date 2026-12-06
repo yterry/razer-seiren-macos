@@ -46,9 +46,13 @@ extension AppDelegate {
         return item
     }
 
+    /// Disabled while an earlier change waits for coreaudiod, when
+    /// `changeDriver` would ignore it. The top-level menu enables its items
+    /// itself, so `validateMenuItem` says the same there.
     func driverMenuItem(_ action: DriverAction) -> NSMenuItem {
         let item = Self.driverMenuItem(action)
         item.target = self
+        item.isEnabled = !driverChangeInProgress
         return item
     }
 
@@ -155,11 +159,20 @@ extension AppDelegate {
         engine.setMode(.off)
         mixer.setEnabled(false)
         rebuildMenu()
+        configureStatusButtonImage()
         return { [weak self] in
             guard let self else { return }
             self.driverChangeInProgress = false
             self.applySavedMixer()
             self.applySavedMode()
+            self.rebuildMenu()
+            self.configureStatusButtonImage()
         }
+    }
+}
+
+extension AppDelegate: NSMenuItemValidation {
+    func validateMenuItem(_ menuItem: NSMenuItem) -> Bool {
+        menuItem.action != #selector(changeDriver(_:)) || !driverChangeInProgress
     }
 }

@@ -151,4 +151,75 @@ final class DriverRestartTests: XCTestCase {
         resume()
         XCTAssertEqual(app.engine.mode, .always)
     }
+
+    // MARK: What the menu and status item show during the wait
+
+    private let restarting = "Restarting audio for Seiren FX…"
+    private let changeDriver = NSSelectorFromString("changeDriver:")
+    private let actions: [AppDelegate.DriverAction] = [.install, .update, .reinstall, .uninstall]
+
+    /// Every item in `menu` and in its submenus.
+    private func allItems(_ menu: NSMenu) -> [NSMenuItem] {
+        menu.items.flatMap { [$0] + ($0.submenu.map(allItems) ?? []) }
+    }
+
+    /// The status item's tooltip and its image's accessibility description.
+    private func statusButtonText(_ app: AppDelegate) -> [String?] {
+        let button = NSStatusBarButton()
+        app.configureStatusButton(button)
+        return [button.toolTip, button.image?.accessibilityDescription]
+    }
+
+    func testStatusSaysAudioIsRestartingUntilTheChangeEnds() throws {
+        let expectedAfter: [MonitorEngine.Mode: String] = [
+            .off: "Monitoring off",
+            .always: "Monitoring: Razer Seiren V3 Pro",
+            .auto: "Auto: waiting for an app to use the mic",
+        ]
+        for mode in [MonitorEngine.Mode.off, .always, .auto] {
+            let app = try makeApp()
+            app.applyMode(mode)
+            let resume = app.pauseAudioForRestart()
+
+            XCTAssertEqual(app.statusMenu.items.first?.title, restarting, "\(mode)")
+            XCTAssertEqual(statusButtonText(app), [restarting, restarting], "\(mode)")
+
+            resume()
+
+            let after = try XCTUnwrap(expectedAfter[mode])
+            XCTAssertEqual(app.statusMenu.items.first?.title, after, "\(mode)")
+            XCTAssertEqual(statusButtonText(app), [after, after], "\(mode)")
+        }
+    }
+
+    func testDriverItemsAreDisabledUntilTheChangeEnds() throws {
+        let app = try makeApp()
+        let resume = app.pauseAudioForRestart()
+        app.statusMenu.update()
+
+        let shown = allItems(app.statusMenu).filter { $0.action == changeDriver }
+        if DriverInstaller.isInstalled {
+            XCTAssertTrue(shown.contains { $0.representedObject as? AppDelegate.DriverAction == .uninstall },
+                          "Voice offers Uninstall when Seiren FX is installed")
+        }
+        XCTAssertEqual(shown.filter(\.isEnabled).map(\.title), [])
+        // Whichever menu shows them: submenus keep `isEnabled`, the top level asks `validateMenuItem`.
+        for action in actions {
+            let item = app.driverMenuItem(action)
+            XCTAssertFalse(item.isEnabled, "\(action)")
+            XCTAssertFalse(app.validateMenuItem(item), "\(action)")
+        }
+        XCTAssertTrue(allItems(app.statusMenu).filter { $0.title.hasPrefix("Off") || $0.title.hasPrefix("On") }
+            .allSatisfy(\.isEnabled), "mode choices stay available")
+
+        resume()
+        app.statusMenu.update()
+
+        XCTAssertEqual(allItems(app.statusMenu).filter { $0.action == changeDriver && !$0.isEnabled }.map(\.title), [])
+        for action in actions {
+            let item = app.driverMenuItem(action)
+            XCTAssertTrue(item.isEnabled, "\(action)")
+            XCTAssertTrue(app.validateMenuItem(item), "\(action)")
+        }
+    }
 }
