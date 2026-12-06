@@ -1438,6 +1438,49 @@ final class MonitorEngineScenarioTests: XCTestCase {
         assertShutdownLeavesNothing(engine, hardware)
     }
 
+    func testFailedStopForASampleRateChangeTearsDownTheRouteAndRetriesAfterFiveSeconds() throws {
+        let hardware = FakeAudioHardware(devices: [seiren, fx, fxFeeder], clock: clock)
+        let engine = makeEngine(on: hardware)
+        engine.setMode(.always)
+        XCTAssertEqual(engine.state, .running)
+        let firstAggregate = try XCTUnwrap(hardware.aggregates.first)
+        let firstRoute = IOProc(kind: .route, device: firstAggregate)
+        let index = try XCTUnwrap(hardware.devices.firstIndex { $0.id == firstAggregate })
+
+        var mark = hardware.calls.count
+        hardware.stopResults = [kAudioHardwareNotRunningError]
+        hardware.devices[index].sampleRate = 96000
+        hardware.fireSampleRateChanged(on: firstAggregate)
+
+        XCTAssertEqual(engine.state, .failed(kAudioHardwareNotRunningError))
+        XCTAssertTrue(engine.isRetryScheduled)
+        XCTAssertEqual(lifecycleCalls(hardware, since: mark), [
+            .stopIOProc(firstRoute),
+            .stopIOProc(firstRoute), .destroyIOProc(firstRoute), .destroyAggregate(firstAggregate),
+        ], "a proc that did not stop must not be started again")
+        XCTAssertTrue(hardware.ioProcs.isEmpty)
+        XCTAssertTrue(hardware.runningIOProcs.isEmpty)
+        XCTAssertTrue(hardware.aggregates.isEmpty)
+
+        mark = hardware.calls.count
+        clock.advance(by: 4.9)
+        XCTAssertEqual(lifecycleCalls(hardware, since: mark), [], "no attempt before 5 s")
+        XCTAssertEqual(engine.state, .failed(kAudioHardwareNotRunningError))
+
+        clock.advance(by: 0.1)
+        XCTAssertEqual(engine.state, .running)
+        XCTAssertFalse(engine.isRetryScheduled)
+        let secondAggregate = try XCTUnwrap(hardware.aggregates.first)
+        let secondRoute = IOProc(kind: .route, device: secondAggregate)
+        XCTAssertEqual(lifecycleCalls(hardware, since: mark), [
+            .createAggregate(secondAggregate, subDeviceUIDs: [seiren.uid, fxFeeder.uid]),
+            .createIOProc(secondRoute), .startIOProc(secondRoute),
+        ])
+        XCTAssertEqual(hardware.runningIOProcs, [secondRoute])
+
+        assertShutdownLeavesNothing(engine, hardware)
+    }
+
     func testMissingStandbyIOProcLogsTheCreationFailure() {
         let hardware = FakeAudioHardware(devices: [seiren, fx, fxFeeder], clock: clock)
         hardware.nextCreationWithoutID = noErr
@@ -1446,6 +1489,47 @@ final class MonitorEngineScenarioTests: XCTestCase {
         engine.setMode(.auto)
         assertLoggedIOProcFailure(kAudioHardwareUnspecifiedError, category: .standby, since: marker)
         engine.shutdown()
+    }
+
+    func testStandbyNeverStartsWhenItsInputStreamsCannotBeDisabled() {
+        let hardware = FakeAudioHardware(devices: [seiren, fx, fxFeeder], clock: clock)
+        hardware.streamUsageResults = Array(repeating: kAudioHardwareIllegalOperationError,
+                                            count: Self.failingStandbyAttempts)
+        let standby = IOProc(kind: .standby, device: seiren.id)
+        assertFailingStandbyStartsAreLoggedOnceAndRetried(on: hardware, status: kAudioHardwareIllegalOperationError,
+                                                          attempt: [
+            .createIOProc(standby),
+            .setStreamUsage(standby, scope: kAudioObjectPropertyScopeInput, enabled: [false]),
+            .destroyIOProc(standby),
+        ])
+    }
+
+    func testStandbyDoesNotStartWhenItsOutputStreamsCannotBeEnabled() {
+        let hardware = FakeAudioHardware(devices: [seiren, fx, fxFeeder], clock: clock)
+        hardware.streamUsageResults = Array(repeating: [noErr, kAudioHardwareUnspecifiedError],
+                                            count: Self.failingStandbyAttempts).flatMap { $0 }
+        let standby = IOProc(kind: .standby, device: seiren.id)
+        assertFailingStandbyStartsAreLoggedOnceAndRetried(on: hardware, status: kAudioHardwareUnspecifiedError,
+                                                          attempt: [
+            .createIOProc(standby),
+            .setStreamUsage(standby, scope: kAudioObjectPropertyScopeInput, enabled: [false]),
+            .setStreamUsage(standby, scope: kAudioObjectPropertyScopeOutput, enabled: [true]),
+            .destroyIOProc(standby),
+        ])
+    }
+
+    func testFailedStandbyStartDestroysItsIOProc() {
+        let hardware = FakeAudioHardware(devices: [seiren, fx, fxFeeder], clock: clock)
+        hardware.startResults = Array(repeating: kAudioHardwareNotRunningError, count: Self.failingStandbyAttempts)
+        let standby = IOProc(kind: .standby, device: seiren.id)
+        assertFailingStandbyStartsAreLoggedOnceAndRetried(on: hardware, status: kAudioHardwareNotRunningError,
+                                                          attempt: [
+            .createIOProc(standby),
+            .setStreamUsage(standby, scope: kAudioObjectPropertyScopeInput, enabled: [false]),
+            .setStreamUsage(standby, scope: kAudioObjectPropertyScopeOutput, enabled: [true]),
+            .startIOProc(standby),
+            .destroyIOProc(standby),
+        ])
     }
 
     func testStandbyStopsForGoodOnceThisProcessIsSeenRecordingTheSeiren() {
@@ -1828,6 +1912,48 @@ final class MonitorEngineScenarioTests: XCTestCase {
         }
     }
 
+    /// Entering Auto and the ten Auto polls after it each try standby once.
+    private static let failingStandbyAttempts = 11
+
+    /// Enters Auto on `hardware`, scripted so that the first
+    /// `failingStandbyAttempts` standby attempts fail with `status` and make
+    /// the calls in `attempt`. Each attempt must leave no standby IOProc,
+    /// only the first may be logged, and the next poll must start standby.
+    private func assertFailingStandbyStartsAreLoggedOnceAndRetried(
+        on hardware: FakeAudioHardware, status: OSStatus, attempt: [Call],
+        file: StaticString = #filePath, line: UInt = #line) {
+        let engine = makeEngine(on: hardware)
+        let standby = IOProc(kind: .standby, device: seiren.id)
+        let marker = logMarker()
+
+        engine.setMode(.auto)
+        XCTAssertEqual(engine.state, .waiting, file: file, line: line)
+        XCTAssertFalse(engine.isStandbyRunning, file: file, line: line)
+        XCTAssertEqual(standbyCalls(hardware), attempt, file: file, line: line)
+        XCTAssertTrue(hardware.ioProcs.isEmpty, "IOProcs left: \(hardware.ioProcs)", file: file, line: line)
+        let entries = standbyLogEntries(since: marker)
+        XCTAssertEqual(entries.count, 1, "\(entries)", file: file, line: line)
+        XCTAssertTrue(entries.first?.contains("status=\(status)") == true, "\(entries)", file: file, line: line)
+
+        clock.advance(by: 15)
+        XCTAssertFalse(engine.isStandbyRunning, file: file, line: line)
+        XCTAssertEqual(standbyCalls(hardware),
+                       Array(repeating: attempt, count: Self.failingStandbyAttempts).flatMap { $0 },
+                       "each Auto poll tries standby once", file: file, line: line)
+        XCTAssertTrue(hardware.ioProcs.isEmpty, "IOProcs left: \(hardware.ioProcs)", file: file, line: line)
+        XCTAssertEqual(standbyLogEntries(since: marker), entries, "the same failure is logged once",
+                       file: file, line: line)
+
+        let mark = hardware.calls.count
+        clock.advance(by: 1.5)
+        XCTAssertTrue(engine.isStandbyRunning, file: file, line: line)
+        XCTAssertEqual(lifecycleCalls(hardware, since: mark), [.createIOProc(standby), .startIOProc(standby)],
+                       file: file, line: line)
+        XCTAssertEqual(hardware.runningIOProcs, [standby], file: file, line: line)
+
+        assertShutdownLeavesNothing(engine, hardware, file: file, line: line)
+    }
+
     private func assertLoggedIOProcFailure(_ status: OSStatus, category: EventLog.Category, since marker: String,
                                            file: StaticString = #filePath, line: UInt = #line) {
         let entries = EventLog.shared.recent.reversed().prefix { $0.message != marker }
@@ -1840,6 +1966,12 @@ final class MonitorEngineScenarioTests: XCTestCase {
         let marker = "scenario \(UUID().uuidString)"
         EventLog.shared.log(category: .system, message: "\(marker)")
         return marker
+    }
+
+    private func standbyLogEntries(since marker: String) -> [String] {
+        let recent = EventLog.shared.recent
+        let start = recent.lastIndex { $0.message == marker } ?? recent.startIndex
+        return recent[start...].filter { $0.category == .standby }.map(\.message)
     }
 
     private func stallLogEntries(since marker: String) -> [String] {
@@ -1888,6 +2020,11 @@ final class MonitorEngineScenarioTests: XCTestCase {
             default: true
             }
         }
+    }
+
+    /// The calls on the standby IOProc, stream usage included.
+    private func standbyCalls(_ hardware: FakeAudioHardware) -> [Call] {
+        hardware.calls.filter(\.involvesStandby)
     }
 
     private func lastAggregateSubDevices(_ hardware: FakeAudioHardware) -> [String]? {
@@ -1943,6 +2080,16 @@ private extension FakeAudioHardware.Call {
             proc.kind == .route
         case .setStreamUsage(let proc, _, _): proc.kind == .route
         case .setBufferFrameSize: false
+        }
+    }
+
+    /// Whether this call acts on the standby IOProc.
+    var involvesStandby: Bool {
+        switch self {
+        case .createIOProc(let proc), .startIOProc(let proc), .stopIOProc(let proc), .destroyIOProc(let proc),
+             .setStreamUsage(let proc, _, _):
+            proc.kind == .standby
+        case .createAggregate, .destroyAggregate, .setBufferFrameSize: false
         }
     }
 }

@@ -59,6 +59,12 @@ final class FakeAudioHardware: AudioHardware {
     var nextCreationWithoutID: OSStatus?
     /// Results for the next IOProc starts, in order. Once it is empty, starts succeed.
     var startResults: [OSStatus] = []
+    /// Results for the next IOProc stream-usage changes, in order. Once it is
+    /// empty, they succeed.
+    var streamUsageResults: [OSStatus] = []
+    /// Results for the next IOProc stops, in order; an error leaves the IOProc
+    /// running. Once it is empty, stops succeed.
+    var stopResults: [OSStatus] = []
     /// Results for the next aggregate destructions, in order; an error leaves
     /// the aggregate in place. Once it is empty, they succeed.
     var aggregateDestroyResults: [OSStatus] = []
@@ -255,7 +261,7 @@ final class FakeAudioHardware: AudioHardware {
     func setIOProcStreamUsage(_ device: AudioObjectID, proc: AudioDeviceIOProcID,
                               scope: AudioObjectPropertyScope, enabled: [Bool]) -> OSStatus {
         calls.append(.setStreamUsage(ioProc(proc, on: device), scope: scope, enabled: enabled))
-        return noErr
+        return streamUsageResults.isEmpty ? noErr : streamUsageResults.removeFirst()
     }
 
     func startIOProc(_ proc: AudioDeviceIOProcID, on device: AudioObjectID) -> OSStatus {
@@ -269,9 +275,10 @@ final class FakeAudioHardware: AudioHardware {
     @discardableResult
     func stopIOProc(_ proc: AudioDeviceIOProcID, on device: AudioObjectID) -> OSStatus {
         let stopped = ioProc(proc, on: device)
-        runningIOProcs.remove(stopped)
         calls.append(.stopIOProc(stopped))
-        return noErr
+        let status = stopResults.isEmpty ? noErr : stopResults.removeFirst()
+        if status == noErr { runningIOProcs.remove(stopped) }
+        return status
     }
 
     func destroyIOProc(_ proc: AudioDeviceIOProcID, on device: AudioObjectID) {
