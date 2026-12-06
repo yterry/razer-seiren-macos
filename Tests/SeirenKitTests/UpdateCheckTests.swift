@@ -8,7 +8,7 @@ final class UpdateCheckTests: XCTestCase {
     private final class FakeGitHub: @unchecked Sendable {
         private let lock = NSLock()
         private var recorded: [URLRequest] = []
-        private let answer: @Sendable (URLRequest) throws -> (Data, URLResponse)
+        private var answer: @Sendable (URLRequest) throws -> (Data, URLResponse)
 
         init(answer: @escaping @Sendable (URLRequest) throws -> (Data, URLResponse)) {
             self.answer = answer
@@ -26,6 +26,12 @@ final class UpdateCheckTests: XCTestCase {
         }
 
         var requests: [URLRequest] { lock.withLock { recorded } }
+
+        /// Answers every later request the way `other` would.
+        func answerFromNowOn(like other: FakeGitHub) {
+            let next = other.lock.withLock { other.answer }
+            lock.withLock { answer = next }
+        }
 
         var fetch: UpdateChecker.Fetch {
             { request in
@@ -132,6 +138,102 @@ final class UpdateCheckTests: XCTestCase {
         clock = launch.addingTimeInterval(47 * 60 * 60)
         await checker.checkIfDue()
         XCTAssertEqual(github.requests.count, 2)
+    }
+
+    func testTimerTickRetriesAFailedCheckWithinTheHour() async throws {
+        let failures = [
+            FakeGitHub { _ in throw Offline() },
+            FakeGitHub(status: 403, body: #"{"message": "API rate limit exceeded"}"#),
+            FakeGitHub(status: 500, body: #"{"tag_name": "v1.10.0"}"#),
+            FakeGitHub(body: "<html>not json</html>"),
+        ]
+        for failure in failures {
+            let github = FakeGitHub(latestTag: "v1.10.0")
+            github.answerFromNowOn(like: failure)
+            let launch = Date(timeIntervalSinceReferenceDate: 800_000_000)
+            var clock = launch
+            let checker = UpdateChecker(settings: Settings(try makeDefaults()), runningVersion: "1.9.0",
+                                        fetch: github.fetch, now: { clock })
+
+            await checker.check()
+            XCTAssertEqual(github.requests.count, 1)
+            XCTAssertNil(checker.available)
+
+            // The next hourly tick tries again, and fails again.
+            clock = launch.addingTimeInterval(60 * 60)
+            await checker.checkIfDue()
+            XCTAssertEqual(github.requests.count, 2)
+            XCTAssertNil(checker.available)
+
+            // GitHub answers on the tick after that.
+            github.answerFromNowOn(like: FakeGitHub(latestTag: "v1.10.0"))
+            let answered = launch.addingTimeInterval(2 * 60 * 60)
+            clock = answered
+            await checker.checkIfDue()
+            XCTAssertEqual(github.requests.count, 3)
+            XCTAssertEqual(checker.available?.version.description, "1.10.0")
+
+            // From the check that worked, the next request waits 24 hours.
+            clock = answered.addingTimeInterval(23 * 60 * 60)
+            await checker.checkIfDue()
+            XCTAssertEqual(github.requests.count, 3)
+
+            clock = answered.addingTimeInterval(24 * 60 * 60)
+            await checker.checkIfDue()
+            XCTAssertEqual(github.requests.count, 4)
+        }
+    }
+
+    func testFoundReleaseStaysWhileLaterChecksFail() async throws {
+        let github = FakeGitHub(latestTag: "v1.10.0")
+        let launch = Date(timeIntervalSinceReferenceDate: 800_000_000)
+        var clock = launch
+        let checker = UpdateChecker(settings: Settings(try makeDefaults()), runningVersion: "1.9.0",
+                                    fetch: github.fetch, now: { clock })
+        var changes = 0
+        checker.onChange = { changes += 1 }
+
+        await checker.check()
+        XCTAssertEqual(checker.available?.version.description, "1.10.0")
+        XCTAssertEqual(changes, 1)
+
+        let failures = [
+            FakeGitHub { _ in throw Offline() },
+            FakeGitHub(status: 404, body: #"{"message": "Not Found"}"#),
+            FakeGitHub(body: "<html>not json</html>"),
+        ]
+        for (tick, failure) in failures.enumerated() {
+            github.answerFromNowOn(like: failure)
+            clock = launch.addingTimeInterval(TimeInterval(24 + tick) * 60 * 60)
+            await checker.checkIfDue()
+            XCTAssertEqual(github.requests.count, 2 + tick)
+            XCTAssertEqual(checker.available?.version.description, "1.10.0")
+            XCTAssertEqual(checker.available?.url.absoluteString,
+                           "https://github.com/yterry/razer-seiren-macos/releases/tag/v1.10.0")
+            XCTAssertEqual(changes, 1)
+        }
+    }
+
+    func testTurnedOffCheckOrDevelopmentBuildMakesNoRequestOnAnyTick() async throws {
+        let turnedOff = try makeDefaults()
+        turnedOff.set(false, forKey: "updates.checkEnabled")
+        let cases = [(Settings(turnedOff), "1.0.0"), (Settings(try makeDefaults()), "0.0.0-dev")]
+        for (settings, running) in cases {
+            let github = FakeGitHub(latestTag: "v9.0.0")
+            let launch = Date(timeIntervalSinceReferenceDate: 800_000_000)
+            var clock = launch
+            let checker = UpdateChecker(settings: settings, runningVersion: running,
+                                        fetch: github.fetch, now: { clock })
+
+            await checker.check()
+            for hours in [1, 2, 24, 25, 48] {
+                clock = launch.addingTimeInterval(TimeInterval(hours) * 60 * 60)
+                await checker.checkIfDue()
+            }
+
+            XCTAssertTrue(github.requests.isEmpty, running)
+            XCTAssertNil(checker.available, running)
+        }
     }
 
     func testDevelopmentBuildMakesNoRequest() async throws {

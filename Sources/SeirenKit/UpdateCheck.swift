@@ -28,7 +28,8 @@ public struct ReleaseVersion: Comparable, CustomStringConvertible, Sendable {
 
 /// Asks GitHub for the latest release, at launch and once a day, and says when
 /// it is newer than the running app. The request is a plain GET with no cookies,
-/// no cache and nothing about this install; a failed request changes nothing.
+/// no cache and nothing about this install; a failed request changes nothing
+/// and is tried again within the hour.
 @MainActor
 public final class UpdateChecker {
     public struct Release: Equatable, Sendable {
@@ -59,6 +60,7 @@ public final class UpdateChecker {
     private let runningVersion: ReleaseVersion?
     private let fetch: Fetch
     private let now: () -> Date
+    /// When the last check that GitHub answered started.
     private var lastCheck: Date?
     private var timer: Timer?
 
@@ -74,7 +76,8 @@ public final class UpdateChecker {
     }
 
     /// Checks now and then once a day. An hourly timer compares the clock with
-    /// the last check, because a timer's own interval stops while the Mac sleeps.
+    /// the last check, because a timer's own interval stops while the Mac sleeps,
+    /// and tries again on its next tick after a check that failed.
     public func start() {
         Task { await check() }
         timer = Timer.scheduledTimer(withTimeInterval: 60 * 60, repeats: true) { [weak self] _ in
@@ -82,21 +85,25 @@ public final class UpdateChecker {
         }
     }
 
-    /// Checks when 24 hours or more have passed on the clock since the last check.
+    /// Checks when no check has been answered yet, or 24 hours or more have
+    /// passed on the clock since the last check that was.
     public func checkIfDue() async {
         if let lastCheck, now().timeIntervalSince(lastCheck) < Self.checkInterval { return }
         await check()
     }
 
     /// One check. Makes no request when the check is turned off or the running
-    /// app is a development build.
+    /// app is a development build. Only a 200 response whose body parses counts
+    /// as the day's check.
     public func check() async {
         guard settings.updateCheckEnabled, let runningVersion else { return }
-        lastCheck = now()
+        let started = now()
         guard let (data, response) = try? await fetch(URLRequest(url: Self.latestReleaseURL)),
               (response as? HTTPURLResponse)?.statusCode == 200,
-              let latest = try? JSONDecoder().decode(LatestRelease.self, from: data),
-              let version = ReleaseVersion(latest.tag_name),
+              let latest = try? JSONDecoder().decode(LatestRelease.self, from: data)
+        else { return }
+        lastCheck = started
+        guard let version = ReleaseVersion(latest.tag_name),
               let url = URL(string: Self.releasePageBase + latest.tag_name)
         else { return }
         let release = version > runningVersion ? Release(version: version, url: url) : nil
