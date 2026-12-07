@@ -358,7 +358,9 @@ Once the cause is fixed, rerun the workflow with `gh run rerun <run-id>`.
 
 2. **Confirm the tap pull request merged.**
    `gh pr list --repo yterry/homebrew-tap --state all --search "razer-seiren X.Y.Z"` shows it as merged.
-   The "Update Homebrew tap" step never fails the run, so read its log for a skip or a warning.
+   The "Update Homebrew tap" step runs `scripts/update-tap.sh`, which opens that pull request from a `cask-X.Y.Z` branch and squash-merges it.
+   The step never fails the run, so read its log for a skip or a warning.
+   It leaves the tap unchanged when the release is ad-hoc signed, because the cask expects a notarized app; that release has no pull request, and none should be made by hand.
    If the pull request is still open, merge it.
    If there is none, bump the cask by hand in a clone of `yterry/homebrew-tap`: run `scripts/bump-cask.sh X.Y.Z` on a new branch, commit `Casks/razer-seiren.rb`, and merge it through a pull request, because the tap's main branch accepts changes only through pull requests.
 3. **Upgrade on a Mac.**
