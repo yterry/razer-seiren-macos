@@ -336,6 +336,10 @@ gh run list --workflow release.yml --event push --limit 1
 gh run watch <run-id>
 ```
 
+A release tag is `v` followed by three dot-separated numbers, such as `v1.6.0`, the only form the app's update check reads as a release.
+The workflow stops at its "Derive version" step on any other tag that starts with `v`, such as `v1.6` or `v1.6.0-rc1`, before it builds or publishes anything.
+To check a tag before you push it, run `scripts/release-version.sh push vX.Y.Z ''`, which prints the version or the error.
+
 Notarization can take hours.
 `scripts/notarize.sh` polls Apple for up to 3 hours by default (`NOTARY_TIMEOUT_MINUTES`), and a new Developer ID account's first submissions have sat "In Progress" for over 40 minutes.
 If notarization fails or times out, no GitHub release is created, and the signed build stays on the run as the `signed-prenotarization` artifact for 7 days.

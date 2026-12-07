@@ -31,10 +31,11 @@
 	<key>CFBundlePackageType</key>
 	<string>APPL</string>
 	<!-- package.sh / release.yml stamp the real release version here at build
-	     time (derived from the git tag); this literal is only what a raw
-	     `swift run` dev build reports. Kept roughly current to avoid confusion. -->
+	     time (derived from the git tag); this literal is only what a build from
+	     source reports. It must never be a release version, so the update check
+	     skips such builds (SeirenMacTests.InfoPlistTests). -->
 	<key>CFBundleShortVersionString</key>
-	<string>1.0.0</string>
+	<string>0.0.0-dev</string>
 	<key>CFBundleVersion</key>
 	<string>1</string>
 	<key>LSMinimumSystemVersion</key>

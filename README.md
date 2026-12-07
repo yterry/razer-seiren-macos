@@ -113,7 +113,7 @@ At launch and once a day, and again within the hour after a failed request, the 
 That is its only network request, and it carries no account, identifier or cookie, only what any HTTP client sends: your IP address and a default User-Agent naming the app, its build number and the versions of macOS's networking stack and kernel.
 When the latest release is newer than the running app, the 🎙 menu shows **Version X.Y.Z is available**, which opens that release's page.
 The app does not install anything itself: Homebrew users run the `brew upgrade` line above, and zip users download the new zip.
-A failed request shows nothing, and a build without a release version, such as the packaging script's default `0.0.0-dev`, skips the check.
+A failed request shows nothing, and a build without a release version skips the check: a build from source and a packaged build without a `VERSION` both report `0.0.0-dev`.
 
 To turn the check off, run this in Terminal and then quit and relaunch the app:
 
