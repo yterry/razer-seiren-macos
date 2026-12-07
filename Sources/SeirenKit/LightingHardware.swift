@@ -6,7 +6,12 @@ import IOKit.hid
 /// device. The lighting code reaches IOKit only through this protocol and
 /// `LightingHIDManager`, so tests can run it on a fake. `IOKitLightingDevice`
 /// is the real implementation.
-package protocol LightingHIDDevice: AnyObject {
+///
+/// `Sendable` because `LightingController` holds a device on the main actor
+/// and talks to it on its exchange queue. It reads `productID` and
+/// `carriesUsagePage` once, when the device attaches, and makes every other
+/// call on that queue, so no two calls on one device overlap.
+package protocol LightingHIDDevice: AnyObject, Sendable {
     /// The USB product ID, or nil when the device does not report one.
     var productID: Int? { get }
     /// True when this HID collection declares the given usage page.
@@ -34,8 +39,9 @@ package protocol LightingHIDManager: AnyObject {
                removed: @escaping @MainActor (any LightingHIDDevice) -> Void)
 }
 
-/// One `IOHIDDevice`.
-package final class IOKitLightingDevice: LightingHIDDevice {
+/// One `IOHIDDevice`. Unchecked because `IOHIDDevice` is not `Sendable`: the
+/// callers make one call at a time, as `LightingHIDDevice` describes.
+package final class IOKitLightingDevice: LightingHIDDevice, @unchecked Sendable {
     package let device: IOHIDDevice
 
     package init(_ device: IOHIDDevice) { self.device = device }
