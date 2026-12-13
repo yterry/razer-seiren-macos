@@ -3,6 +3,7 @@ set -euo pipefail
 
 scripts_dir=$(cd "$(dirname "$0")" && pwd)
 install_url=https://github.com/yterry/razer-seiren-macos/blob/main/README.md#install
+driver_version=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$scripts_dir/../Driver/SeirenFX/Info.plist")
 
 if ! grep -Eiq '^#{1,6}[[:space:]]+Install[[:space:]]*$' "$scripts_dir/../README.md"; then
   echo "The README has no Install heading for the release notes to link to." >&2
@@ -22,6 +23,10 @@ for signed in true false ''; do
   expect_text 'v2.3.4'
   expect_text "]($install_url)"
   expect_text 'microphone access when you first enable monitoring'
+  if [[ "$(tail -n 1 <<< "$notes")" != "This release includes Seiren FX $driver_version." ]]; then
+    printf 'Expected Seiren FX %s in the last line of the release notes:\n%s\n' "$driver_version" "$notes" >&2
+    exit 1
+  fi
   if [[ "$signed" == true ]]; then
     expect_text 'Signed with a Developer ID and notarized by Apple'
     expect_text 'brew update && brew upgrade --cask razer-seiren'
