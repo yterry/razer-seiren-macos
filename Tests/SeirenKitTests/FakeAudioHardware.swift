@@ -65,6 +65,9 @@ final class FakeAudioHardware: AudioHardware {
     /// Results for the next IOProc stops, in order; an error leaves the IOProc
     /// running. Once it is empty, stops succeed.
     var stopResults: [OSStatus] = []
+    /// Results for the next buffer-size requests, in order. Once it is empty,
+    /// they succeed.
+    var bufferFrameSizeResults: [OSStatus] = []
     /// Results for the next aggregate destructions, in order; an error leaves
     /// the aggregate in place. Once it is empty, they succeed.
     var aggregateDestroyResults: [OSStatus] = []
@@ -169,8 +172,9 @@ final class FakeAudioHardware: AudioHardware {
 
     func nominalRate(_ device: AudioObjectID) -> Double { self.device(device)?.sampleRate ?? 48000 }
 
-    func setBufferFrameSize(_ device: AudioObjectID, _ frames: UInt32) {
+    func setBufferFrameSize(_ device: AudioObjectID, _ frames: UInt32) -> OSStatus {
         calls.append(.setBufferFrameSize(device: device, frames: frames))
+        return bufferFrameSizeResults.isEmpty ? noErr : bufferFrameSizeResults.removeFirst()
     }
 
     func diagnosticsDevices() -> [DiagnosticsSnapshot.Device] { devices.map(diagnostics) }
