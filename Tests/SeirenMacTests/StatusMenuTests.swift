@@ -108,9 +108,11 @@ final class StatusMenuTests: XCTestCase {
     private struct Rig {
         var app: AppDelegate
         var audio: FakeAudioHardware
+        var defaults: UserDefaults
     }
 
-    private func makeApp(devices: [Device],
+    /// `preferences` are in the suite before the app's `Settings` reads it.
+    private func makeApp(devices: [Device], preferences: [String: Any] = [:],
                          microphoneAccess: MonitorEngine.MicrophoneAccess = .granted,
                          configure: (FakeAudioHardware) -> Void = { _ in }) throws -> Rig {
         let directory = FileManager.default.temporaryDirectory
@@ -118,6 +120,7 @@ final class StatusMenuTests: XCTestCase {
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
         let suiteName = directory.appendingPathComponent("defaults").path
         let defaults = try XCTUnwrap(UserDefaults(suiteName: suiteName))
+        for (key, value) in preferences { defaults.set(value, forKey: key) }
         let clock = FakeClock()
         let audio = FakeAudioHardware(devices: devices, clock: clock)
         configure(audio)
@@ -130,12 +133,15 @@ final class StatusMenuTests: XCTestCase {
         let app = AppDelegate(engine: engine, mixer: mixer, settings: Settings(defaults),
                               requestMicrophoneAccess: { $0() }, launchAtLoginStatus: { .notRegistered })
         addTeardownBlock { @MainActor in
+            // The EQ and the gate live in process-wide DSP state.
+            engine.setEQEnabled(false)
+            engine.setNoiseSuppression(.off)
             engine.shutdown()
             mixer.shutdown()
             UserDefaults(suiteName: suiteName)?.removePersistentDomain(forName: suiteName)
             try FileManager.default.removeItem(at: directory)
         }
-        return Rig(app: app, audio: audio)
+        return Rig(app: app, audio: audio, defaults: defaults)
     }
 
     private func menuItems(_ app: AppDelegate) -> [NSMenuItem] {
@@ -260,5 +266,63 @@ final class StatusMenuTests: XCTestCase {
             app.applyMode(mode)
             assertModeItems(menuItems(app), checked: mode)
         }
+    }
+
+    // MARK: Noise gate threshold
+
+    private let gateTitles = ["Gate for a quiet room", "Gate for a normal room", "Gate for a noisy room"]
+
+    private func voiceItems(_ app: AppDelegate) throws -> [NSMenuItem] {
+        try XCTUnwrap(app.voiceMenuItem().submenu).items
+    }
+
+    func testVoiceMenuListsTheGateRoomsOnlyWhileTheGateIsSelected() throws {
+        let app = try makeApp(devices: [seiren, fx, fxFeeder]).app
+
+        app.engine.setNoiseSuppression(.gate)
+        let titles = try voiceItems(app).map(\.title)
+        let gate = try XCTUnwrap(titles.firstIndex(of: "Reduce noise (gate)"), "\(titles)")
+        XCTAssertEqual(Array(titles[gate...].prefix(5)),
+                       ["Reduce noise (gate)"] + gateTitles + ["Studio Denoise (RNNoise)"])
+
+        for mode in [MonitorEngine.NoiseSuppression.off, .studio] {
+            app.engine.setNoiseSuppression(mode)
+            let titles = try voiceItems(app).map(\.title)
+            XCTAssertTrue(titles.contains("Reduce noise (gate)"), "\(mode): \(titles)")
+            XCTAssertTrue(Set(titles).isDisjoint(with: gateTitles), "\(mode): \(titles)")
+        }
+    }
+
+    func testChoosingTheNoisyRoomSavesItAndSetsTheEngine() throws {
+        let rig = try makeApp(devices: [seiren, fx, fxFeeder])
+        rig.app.engine.setNoiseSuppression(.gate)
+        let noisy = try XCTUnwrap(voiceItems(rig.app).first { $0.title == "Gate for a noisy room" })
+        let target = try XCTUnwrap(noisy.target as? NSObject)
+
+        target.perform(try XCTUnwrap(noisy.action), with: noisy)
+
+        XCTAssertEqual(rig.defaults.object(forKey: "voice.ns.gateThreshold") as? Double, -40)
+        XCTAssertEqual(Settings(rig.defaults).gateThreshold, -40)
+        XCTAssertEqual(rig.app.engine.gateThreshold, -40)
+        XCTAssertEqual(try voiceItems(rig.app).filter { gateTitles.contains($0.title) && $0.state == .on }.map(\.title),
+                       ["Gate for a noisy room"])
+    }
+
+    func testRestoringVoiceSettingsHandsEverySavedChoiceToTheEngine() throws {
+        let app = try makeApp(devices: [seiren, fx, fxFeeder], preferences: [
+            "voice.ns.mode": "gate",
+            "voice.eq.preset": "Podcast",
+            "voice.eq.enabled": true,
+            "input.source": "seiren-uid",
+            "voice.ns.gateThreshold": -40,
+        ]).app
+
+        app.restoreVoiceSettings()
+
+        XCTAssertEqual(app.engine.noiseSuppression, .gate)
+        XCTAssertEqual(app.engine.eqPreset, .podcast)
+        XCTAssertTrue(app.engine.eqEnabled)
+        XCTAssertEqual(app.engine.inputPreference, .device(uid: "seiren-uid"))
+        XCTAssertEqual(app.engine.gateThreshold, -40)
     }
 }

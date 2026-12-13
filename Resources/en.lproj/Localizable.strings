@@ -196,6 +196,15 @@
 /* Noise suppression choice */
 "voice.noiseSuppression.gate" = "Reduce noise (gate)";
 
+/* Noise gate threshold choice */
+"voice.gate.quietRoom" = "Gate for a quiet room";
+
+/* Noise gate threshold choice */
+"voice.gate.normalRoom" = "Gate for a normal room";
+
+/* Noise gate threshold choice */
+"voice.gate.noisyRoom" = "Gate for a noisy room";
+
 /* Noise suppression choice */
 "voice.noiseSuppression.studio" = "Studio Denoise (RNNoise)";
 

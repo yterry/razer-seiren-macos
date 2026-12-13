@@ -235,6 +235,15 @@ enum Strings {
     static var voiceNoiseSuppressionGate: String {
         NSLocalizedString("voice.noiseSuppression.gate", bundle: .main, value: "Reduce noise (gate)", comment: "Noise suppression choice")
     }
+    static var voiceGateQuietRoom: String {
+        NSLocalizedString("voice.gate.quietRoom", bundle: .main, value: "Gate for a quiet room", comment: "Noise gate threshold choice")
+    }
+    static var voiceGateNormalRoom: String {
+        NSLocalizedString("voice.gate.normalRoom", bundle: .main, value: "Gate for a normal room", comment: "Noise gate threshold choice")
+    }
+    static var voiceGateNoisyRoom: String {
+        NSLocalizedString("voice.gate.noisyRoom", bundle: .main, value: "Gate for a noisy room", comment: "Noise gate threshold choice")
+    }
     static var voiceNoiseSuppressionStudio: String {
         NSLocalizedString("voice.noiseSuppression.studio", bundle: .main, value: "Studio Denoise (RNNoise)", comment: "Noise suppression choice")
     }

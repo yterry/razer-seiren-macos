@@ -358,6 +358,57 @@ final class EQEngineTests: XCTestCase {
         XCTAssertLessThan(quiet, 0.00005, "sub-threshold noise is muted")
     }
 
+    private func assertTone(_ dBFS: Float, passes: Bool, _ message: String,
+                            file: StaticString = #filePath, line: UInt = #line) {
+        let amp = pow(10, dBFS / 20)
+        let rms = gatedRMS(amp: amp)
+        if passes {
+            XCTAssertGreaterThanOrEqual(rms, 0.9 * Double(amp) / 2.0.squareRoot(), message, file: file, line: line)
+        } else {
+            XCTAssertLessThan(rms, 1e-5, message, file: file, line: line)
+        }
+    }
+
+    /// Puts the process-wide gate, denoiser and sample rate back when the test ends.
+    @MainActor
+    private func makeGateEngine() -> MonitorEngine {
+        let clock = FakeClock()
+        let engine = MonitorEngine(hardware: FakeAudioHardware(clock: clock), clock: clock)
+        addTeardownBlock { @MainActor in
+            engine.setNoiseSuppression(.off)
+            engine.configureSampleRate(48000)
+            engine.shutdown()
+        }
+        return engine
+    }
+
+    @MainActor
+    func testEngineGateThresholdDecidesWhichTonesPass() {
+        let engine = makeGateEngine()
+        engine.setNoiseSuppression(.gate)
+
+        engine.setGateThreshold(-60)
+        assertTone(-55, passes: true, "-55 dBFS at the quiet room threshold")
+        engine.setGateThreshold(-50)
+        assertTone(-55, passes: false, "-55 dBFS at the normal room threshold")
+        assertTone(-45, passes: true, "-45 dBFS at the normal room threshold")
+        engine.setGateThreshold(-40)
+        assertTone(-45, passes: false, "-45 dBFS at the noisy room threshold")
+    }
+
+    @MainActor
+    func testEngineGateThresholdAppliesWhileTheGateStandsInForStudioDenoise() {
+        let engine = makeGateEngine()
+        engine.setNoiseSuppression(.studio)
+        engine.configureSampleRate(44100)
+        XCTAssertFalse(engine.studioAvailable)
+
+        engine.setGateThreshold(-60)
+        assertTone(-55, passes: true, "-55 dBFS at the quiet room threshold")
+        engine.setGateThreshold(-50)
+        assertTone(-55, passes: false, "-55 dBFS at the normal room threshold")
+    }
+
     /// Gates `blocks` blocks of 128 samples at a constant `level` and
     /// returns the last block.
     private func gateConstant(_ level: Float, blocks: Int) -> [Float] {

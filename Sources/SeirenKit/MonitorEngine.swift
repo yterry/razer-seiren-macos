@@ -478,9 +478,13 @@ public final class MonitorEngine {
 
     public private(set) var noiseSuppression: NoiseSuppression = .off
 
+    /// The gate thresholds offered for a quiet, a normal and a noisy room, in dBFS.
+    public static let gateThresholds: [Float] = [-60, -50, -40]
+    public static let defaultGateThreshold: Float = -50
+
     /// Gate open/close threshold in dBFS. Speech above this opens the gate;
-    /// quiet room noise below it is muted. Conservative default.
-    private let gateThresholdDB: Float = -50
+    /// quiet room noise below it is muted.
+    public private(set) var gateThreshold: Float = MonitorEngine.defaultGateThreshold
 
     /// True when the live device rate lets RNNoise run (48 kHz native, or
     /// 96 kHz via the 2:1 resampler). At other rates Studio falls back to gate.
@@ -495,17 +499,33 @@ public final class MonitorEngine {
         notify()
     }
 
-    /// Push the NS selection to the C gate + RNNoise at the live sample rate.
+    /// Sets the gate threshold to one of `gateThresholds`; any other value is
+    /// ignored. A gate that is in use takes it at once, without a route restart.
+    public func setGateThreshold(_ dBFS: Float) {
+        guard Self.gateThresholds.contains(dBFS), dBFS != gateThreshold else { return }
+        gateThreshold = dBFS
+        if wantsGate { applyGate() }
+        notify()
+    }
+
     /// Studio needs 48k/96k; at any other rate it falls back to the gate so the
     /// user still gets *some* suppression. gate and studio are mutually exclusive.
+    private var wantsGate: Bool {
+        noiseSuppression == .gate || (noiseSuppression == .studio && !studioAvailable)
+    }
+
+    /// Push the NS selection to the C gate + RNNoise at the live sample rate.
     private func applyNoiseSuppression() {
-        let fs = eqEngine.sampleRate
-        let studioOK = (fs == 48000 || fs == 96000)
-        let wantStudio = (noiseSuppression == .studio) && studioOK
-        let wantGate = (noiseSuppression == .gate) || (noiseSuppression == .studio && !studioOK)
-        seiren_route_set_studio_96k(fs == 96000 ? 1 : 0)
-        seiren_dsp_set_gate(wantGate ? 1 : 0, gateThresholdDB, Float(fs))
+        let wantStudio = noiseSuppression == .studio && studioAvailable
+        seiren_route_set_studio_96k(eqEngine.sampleRate == 96000 ? 1 : 0)
+        applyGate()
         seiren_dsp_set_studio(wantStudio ? 1 : 0)
+    }
+
+    /// Kept apart from `seiren_dsp_set_studio`, which creates a new denoiser
+    /// state on every call that turns Studio on.
+    private func applyGate() {
+        seiren_dsp_set_gate(wantsGate ? 1 : 0, gateThreshold, Float(eqEngine.sampleRate))
     }
 
     // MARK: Private

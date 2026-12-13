@@ -395,6 +395,33 @@ final class SettingsTests: XCTestCase {
         }
     }
 
+    func testGateThresholdRoundTrips() throws {
+        let defaults = try makeDefaults()
+        let settings = Settings(defaults)
+
+        for threshold: Float in [-60, -40, -50] {
+            settings.gateThreshold = threshold
+            XCTAssertEqual(Settings(defaults).gateThreshold, threshold)
+            XCTAssertEqual(defaults.object(forKey: "voice.ns.gateThreshold") as? Double, Double(threshold))
+        }
+    }
+
+    func testStoredGateThresholdThatIsNotARoomChoiceReadsAsTheDefault() throws {
+        let defaults = try makeDefaults()
+        XCTAssertEqual(Settings(defaults).gateThreshold, -50)
+
+        // A suite written before the key existed.
+        defaults.set(Settings.currentSchema, forKey: "schemaVersion")
+        defaults.set("gate", forKey: "voice.ns.mode")
+        XCTAssertEqual(Settings(defaults).gateThreshold, -50)
+
+        let invalid: [Any] = [-55, 0, "-60", true]
+        for value in invalid {
+            defaults.set(value, forKey: "voice.ns.gateThreshold")
+            XCTAssertEqual(Settings(defaults).gateThreshold, -50, String(describing: value))
+        }
+    }
+
     func testMixerRoundTrips() throws {
         let defaults = try makeDefaults()
         let settings = Settings(defaults)

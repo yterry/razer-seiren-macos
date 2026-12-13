@@ -105,11 +105,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, MonitorEngineDelegate,
         engine.includeStreamMixInTriggers = mixer.isEnabled
 
         // Restore persisted level + EQ + noise suppression before auto-resume.
-        if let lvl = settings.level { engine.level = lvl }
-        engine.setEQPreset(settings.eqPreset)
-        engine.setEQEnabled(settings.eqEnabled)
-        engine.setNoiseSuppression(settings.noiseSuppression)
-        engine.setInputPreference(settings.inputPreference)
+        restoreVoiceSettings()
 
         // Lighting: watch for the device; only touch its lights if the user has
         // configured lighting before (state is volatile across replugs).
@@ -150,6 +146,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate, MonitorEngineDelegate,
             NSApp.activate(ignoringOtherApps: true)
             return Self.welcomeAlert().runModal()
         }, turnOnAuto: { applyMode(.auto) })
+    }
+
+    /// Hands the saved voice settings to the engine.
+    func restoreVoiceSettings() {
+        if let lvl = settings.level { engine.level = lvl }
+        engine.setEQPreset(settings.eqPreset)
+        engine.setEQEnabled(settings.eqEnabled)
+        engine.setNoiseSuppression(settings.noiseSuppression)
+        engine.setInputPreference(settings.inputPreference)
+        engine.setGateThreshold(settings.gateThreshold)
     }
 
     func applicationWillTerminate(_ notification: Notification) {

@@ -17,6 +17,7 @@ public final class Settings {
         static let eqEnabled     = "voice.eq.enabled"   // Bool
         static let eqPreset      = "voice.eq.preset"    // EQPreset.BuiltIn.rawValue
         static let nsMode        = "voice.ns.mode"      // NoiseSuppression.rawValue
+        static let gateThreshold = "voice.ns.gateThreshold" // dBFS, one of MonitorEngine.gateThresholds
         static let mixerEnabled  = "mixer.enabled"
         static let mixerChannels = "mixer.channels"
         static let legacyEnabled = "monitoringEnabled"  // pre-mode Bool (v0)
@@ -179,6 +180,19 @@ public final class Settings {
                 .flatMap(MonitorEngine.NoiseSuppression.init(rawValue:)) ?? .off
         }
         set { defaults.set(newValue.rawValue, forKey: Key.nsMode) }
+    }
+
+    /// The persisted gate threshold in dBFS. Anything but a number that is one
+    /// of `MonitorEngine.gateThresholds` reads as the default.
+    public var gateThreshold: Float {
+        get {
+            // NSNumber also bridges plist booleans, but no boolean is a threshold.
+            guard let number = defaults.object(forKey: Key.gateThreshold) as? NSNumber,
+                  let threshold = MonitorEngine.gateThresholds.first(where: { Double($0) == number.doubleValue })
+            else { return MonitorEngine.defaultGateThreshold }
+            return threshold
+        }
+        set { defaults.set(Double(newValue), forKey: Key.gateThreshold) }
     }
 
     // MARK: Stream Mixer
