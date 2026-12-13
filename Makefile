@@ -14,6 +14,7 @@ test:
 	bash scripts/test-update-tap.sh
 	bash scripts/test-check-driver-version.sh
 	bash scripts/check-driver-version.sh
+	bash scripts/test-driver-scripts.sh
 	bash scripts/test-driver.sh
 	swift test
 
