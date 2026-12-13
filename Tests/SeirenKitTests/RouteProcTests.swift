@@ -72,7 +72,8 @@ final class RouteProcTests: XCTestCase {
         // only output buffer is Seiren FX and must carry the unity broadcast -
         // not the level-scaled monitor, which would quietly attenuate what
         // OBS/Zoom record.
-        let engine = MonitorEngine(deviceNameMatch: "no-such-device-xyzzy", fallbackEnabled: false)
+        let clock = FakeClock()
+        let engine = MonitorEngine(hardware: FakeAudioHardware(clock: clock), clock: clock)
         defer { engine.shutdown() }
         engine.level = 0.25
         gMonitorOutBuffers = 0
@@ -89,7 +90,8 @@ final class RouteProcTests: XCTestCase {
 
     func testHeadphoneMicSplitsMonitorAndBroadcast() {
         // V3 Pro layout: buffer 0 = headphones (× level), buffer 1 = Seiren FX.
-        let engine = MonitorEngine(deviceNameMatch: "no-such-device-xyzzy", fallbackEnabled: false)
+        let clock = FakeClock()
+        let engine = MonitorEngine(hardware: FakeAudioHardware(clock: clock), clock: clock)
         defer { engine.shutdown() }
         engine.level = 0.25
         gMonitorOutBuffers = 1
@@ -108,7 +110,8 @@ final class RouteProcTests: XCTestCase {
     }
 
     func testFallbackHeadsetSilencesItsOutputAndBroadcastsToFX() {
-        let engine = MonitorEngine(deviceNameMatch: "no-such-device-xyzzy", fallbackEnabled: false)
+        let clock = FakeClock()
+        let engine = MonitorEngine(hardware: FakeAudioHardware(clock: clock), clock: clock)
         defer { engine.shutdown() }
         engine.level = 0.25
         gMonitorOutBuffers = 1
@@ -142,7 +145,8 @@ final class RouteProcTests: XCTestCase {
     }
 
     func testDiagnosticsReportLayoutAndPeak() {
-        let engine = MonitorEngine(deviceNameMatch: "no-such-device-xyzzy", fallbackEnabled: false)
+        let clock = FakeClock()
+        let engine = MonitorEngine(hardware: FakeAudioHardware(clock: clock), clock: clock)
         defer { engine.shutdown() }
         gMonitorOutBuffers = 0
         let inputs = bufferList(count: 2, frames: 16, fill: 0.5)   // mic + FX's own input
@@ -336,7 +340,8 @@ final class RouteProcTests: XCTestCase {
     }
 
     func testNonFiniteMicSampleCostsNoMoreThanItsOwnBuffer() {
-        let engine = MonitorEngine(deviceNameMatch: "no-such-device-xyzzy", fallbackEnabled: false)
+        let clock = FakeClock()
+        let engine = MonitorEngine(hardware: FakeAudioHardware(clock: clock), clock: clock)
         defer { engine.shutdown() }
         engine.level = 0.5
         gMonitorOutBuffers = 1
@@ -361,7 +366,8 @@ final class RouteProcTests: XCTestCase {
     }
 
     func testDirectMonitorTurnsNonFiniteSamplesIntoSilence() {
-        let engine = MonitorEngine(deviceNameMatch: "no-such-device-xyzzy", fallbackEnabled: false)
+        let clock = FakeClock()
+        let engine = MonitorEngine(hardware: FakeAudioHardware(clock: clock), clock: clock)
         defer { engine.shutdown() }
         engine.level = 0.5
         let inputs = bufferList(count: 1, frames: 4, fill: 0.5)

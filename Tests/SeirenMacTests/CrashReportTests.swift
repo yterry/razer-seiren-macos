@@ -57,11 +57,18 @@ final class CrashReportTests: XCTestCase {
         let missing = try makeDirectory().appendingPathComponent("DiagnosticReports", isDirectory: true)
         let settings = try makeSettings()
         settings.crashReportSeenAt = .distantPast
-        let before = EventLog.shared.recent
+        // A full log drops its oldest entry for each new one, so its count stays the same.
+        for index in 0..<EventLog.capacity {
+            EventLog.shared.log(category: .system, message: "filler \(index)")
+        }
+        let marker = "crash report test start \(UUID())"
+        EventLog.shared.log(category: .system, message: "\(marker)")
 
         XCTAssertNil(AppDelegate.unseenCrashReport(in: missing, settings: settings))
 
-        let added = Array(EventLog.shared.recent.dropFirst(before.count))
+        let recent = EventLog.shared.recent
+        let start = try XCTUnwrap(recent.lastIndex { $0.message == marker })
+        let added = recent[(start + 1)...]
         XCTAssertEqual(added.count, 1)
         XCTAssertEqual(added.first?.category, .system)
         XCTAssertTrue(added.first?.message.hasPrefix("can't read crash reports") == true)

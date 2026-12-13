@@ -8,10 +8,9 @@ import IOKit
 /// bookkeeping, exchanges that leave the main actor free, the wake-time
 /// `reassert()` contract, and its retry policy.
 ///
-/// No test opens a HID device. The tests on the real `LightingController()`
-/// never call `start()`, so no IOKit callbacks can fire and `.noDevice`
-/// outcomes are deterministic whether or not a mic is attached to the test
-/// machine.
+/// No test opens a HID device. Every controller is on a `FakeLightingManager`
+/// and is given its models, so `.noDevice` outcomes do not depend on the mic or
+/// the registry folder of the test machine.
 @MainActor
 final class LightingControllerTests: XCTestCase {
 
@@ -52,7 +51,7 @@ final class LightingControllerTests: XCTestCase {
     private func controller(attaching device: FakeLightingDevice)
         -> (controller: LightingController, hid: FakeLightingManager, recorder: Recorder) {
         let hid = FakeLightingManager()
-        let controller = LightingController(hid: hid)
+        let controller = LightingController(models: DeviceRegistry.builtins, hid: hid)
         let recorder = Recorder()
         controller.delegate = recorder
         controller.start()
@@ -61,7 +60,7 @@ final class LightingControllerTests: XCTestCase {
     }
 
     func testApplyWithoutDeviceRemembersStateAndReportsNoDevice() {
-        let controller = LightingController()
+        let controller = LightingController(models: DeviceRegistry.builtins, hid: FakeLightingManager())
         let recorder = Recorder()
         controller.delegate = recorder
 
@@ -76,7 +75,7 @@ final class LightingControllerTests: XCTestCase {
     }
 
     func testRepeatedLightingErrorIsLoggedOnce() throws {
-        let controller = LightingController()
+        let controller = LightingController(models: DeviceRegistry.builtins, hid: FakeLightingManager())
         let marker = "lighting test start \(UUID())"
         EventLog.shared.log(category: .system, message: "\(marker)")
 
@@ -94,7 +93,7 @@ final class LightingControllerTests: XCTestCase {
     func testReassertBeforeAnyUserChoiceIsANoOp() {
         // The "never touch an unconfigured device" contract: waking the Mac
         // must not make the app start driving lights nobody asked it to.
-        let controller = LightingController()
+        let controller = LightingController(models: DeviceRegistry.builtins, hid: FakeLightingManager())
         let recorder = Recorder()
         controller.delegate = recorder
 
@@ -107,7 +106,7 @@ final class LightingControllerTests: XCTestCase {
     func testReassertWithoutDeviceFailsOnceAndDoesNotRetry() {
         // .noDevice is not transient (reconnection is the attach callback's
         // job), so a wake with no mic attached asserts exactly once.
-        let controller = LightingController()
+        let controller = LightingController(models: DeviceRegistry.builtins, hid: FakeLightingManager())
         let recorder = Recorder()
         controller.delegate = recorder
         controller.apply(LightingState(effect: .spectrum))
@@ -131,7 +130,7 @@ final class LightingControllerTests: XCTestCase {
             XCTAssertEqual(error as? LightingError, .noDevice)
         }
 
-        let controller = LightingController(models: [mini])
+        let controller = LightingController(models: [mini], hid: FakeLightingManager())
         XCTAssertNil(controller.attachedModel)
         XCTAssertFalse(controller.deviceConnected)
     }
@@ -287,7 +286,7 @@ final class LightingControllerTests: XCTestCase {
 
     func testAttachingChromaDeviceAppliesTheDesiredState() async {
         let hid = FakeLightingManager()
-        let controller = LightingController(hid: hid)
+        let controller = LightingController(models: DeviceRegistry.builtins, hid: hid)
         let recorder = Recorder()
         controller.delegate = recorder
         controller.start()

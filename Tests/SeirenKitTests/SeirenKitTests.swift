@@ -3,7 +3,7 @@ import XCTest
 
 final class SeirenKitTests: XCTestCase {
     func testV3ProRegistered() {
-        let model = DeviceRegistry.all().first { $0.pid == 0x058E }
+        let model = DeviceRegistry.builtins.first { $0.pid == 0x058E }
         XCTAssertNotNil(model)
         XCTAssertEqual(model?.name, "Razer Seiren V3 Pro")
         XCTAssertEqual(model?.hidUsagePage, 0xFF53)   // Razer audio vendor page
@@ -24,7 +24,7 @@ final class SeirenKitTests: XCTestCase {
         // The V3 Mini: input-only audio, a red/green mute LED, and a Razer
         // control report on a different vendor page (0xFF07) that nothing in
         // the app may write to.
-        let model = DeviceRegistry.all().first { $0.pid == 0x056A }
+        let model = DeviceRegistry.builtins.first { $0.pid == 0x056A }
         XCTAssertNotNil(model)
         XCTAssertEqual(model?.name, "Razer Seiren V3 Mini")
         XCTAssertEqual(model?.hidUsagePage, 0xFF07)
