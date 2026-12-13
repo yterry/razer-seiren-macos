@@ -45,8 +45,8 @@ package protocol AudioHardware: AnyObject {
     func isAlive(_ device: AudioObjectID) -> Bool
     func streamCount(_ device: AudioObjectID, scope: AudioObjectPropertyScope) -> Int
     func nominalRate(_ device: AudioObjectID) -> Double
-    /// Best effort: the device clamps the size to its range, and a failure is ignored.
-    func setBufferFrameSize(_ device: AudioObjectID, _ frames: UInt32)
+    /// The device clamps the size to its range. After an error it keeps its old size.
+    func setBufferFrameSize(_ device: AudioObjectID, _ frames: UInt32) -> OSStatus
     func diagnosticsDevices() -> [DiagnosticsSnapshot.Device]
     func diagnosticsDevice(_ device: AudioObjectID) -> DiagnosticsSnapshot.Device?
 
@@ -121,7 +121,7 @@ package final class CoreAudioHardware: AudioHardware {
 
     package func nominalRate(_ device: AudioObjectID) -> Double { AudioDevices.nominalRate(device) }
 
-    package func setBufferFrameSize(_ device: AudioObjectID, _ frames: UInt32) {
+    package func setBufferFrameSize(_ device: AudioObjectID, _ frames: UInt32) -> OSStatus {
         AudioDevices.setBufferFrameSize(device, frames)
     }
 

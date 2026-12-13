@@ -37,8 +37,9 @@ package protocol MixerHardware: AnyObject {
     func isAlive(_ device: AudioObjectID) -> Bool
     func streamCount(_ device: AudioObjectID, scope: AudioObjectPropertyScope) -> Int
     func nominalRate(_ device: AudioObjectID) -> Double
-    /// Best effort: the device clamps the size to its range, and a failure is ignored.
-    func setBufferFrameSize(_ device: AudioObjectID, _ frames: UInt32)
+    /// Best effort: the device clamps the size to its range, and the mixer ignores a failure.
+    @discardableResult
+    func setBufferFrameSize(_ device: AudioObjectID, _ frames: UInt32) -> OSStatus
 
     // MARK: Processes
 

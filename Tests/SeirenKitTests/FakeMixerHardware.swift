@@ -137,8 +137,9 @@ final class FakeMixerHardware: MixerHardware {
 
     func nominalRate(_ device: AudioObjectID) -> Double { self.device(device)?.sampleRate ?? 48000 }
 
-    func setBufferFrameSize(_ device: AudioObjectID, _ frames: UInt32) {
+    func setBufferFrameSize(_ device: AudioObjectID, _ frames: UInt32) -> OSStatus {
         calls.append(.setBufferFrameSize(device: device, frames: frames))
+        return noErr
     }
 
     // MARK: Processes

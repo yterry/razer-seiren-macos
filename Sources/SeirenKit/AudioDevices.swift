@@ -243,9 +243,10 @@ package enum AudioDevices {
         return AudioObjectSetPropertyData(dev, &address, 0, nil, UInt32(size), storage)
     }
 
-    /// Best-effort: shrink the device's I/O buffer toward `frames` (clamped to
-    /// the device's advertised min/max) to cut monitoring latency. Non-fatal.
-    package static func setBufferFrameSize(_ dev: AudioObjectID, _ frames: UInt32) {
+    /// Requests an I/O buffer of `frames`, clamped to the device's advertised
+    /// min/max, and returns the status of the request.
+    @discardableResult
+    package static func setBufferFrameSize(_ dev: AudioObjectID, _ frames: UInt32) -> OSStatus {
         var rangeAddr = AudioObjectPropertyAddress(
             mSelector: kAudioDevicePropertyBufferFrameSizeRange,
             mScope: kAudioObjectPropertyScopeGlobal,
@@ -261,7 +262,7 @@ package enum AudioDevices {
             mScope: kAudioObjectPropertyScopeGlobal,
             mElement: kAudioObjectPropertyElementMain)
         var value = target
-        _ = AudioObjectSetPropertyData(
+        return AudioObjectSetPropertyData(
             dev, &addr, 0, nil, UInt32(MemoryLayout<UInt32>.size), &value)
     }
 

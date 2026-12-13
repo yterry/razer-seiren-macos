@@ -26,6 +26,9 @@ final class MonitorEngineScenarioTests: XCTestCase {
     private let headset = Device(id: 31, uid: "headset-uid", name: "USB Headset", inputStreams: 1, outputStreams: 1,
                                  inputTerminalType: kAudioStreamTerminalTypeHeadsetMicrophone)
 
+    private let speakers = Device(id: 32, uid: "speakers-uid", name: "MacBook Pro Speakers", outputStreams: 1,
+                                  isBuiltIn: true)
+
     private var clock: FakeClock!
 
     override func setUp() async throws {
@@ -1881,6 +1884,153 @@ final class MonitorEngineScenarioTests: XCTestCase {
         assertShutdownLeavesNothing(engine, hardware)
     }
 
+    // MARK: Buffer size when the microphone is the Mac's output
+
+    func testFXRouteRequestsALargerBufferOnlyWhenTheSeirenIsTheDefaultOutput() throws {
+        for (defaultOutput, frames) in [(seiren.id, 512), (headset.id, 128), (nil, 128)] as [(AudioObjectID?, UInt32)] {
+            let hardware = fxHardware(defaultOutput: defaultOutput)
+            let engine = makeEngine(on: hardware)
+
+            engine.setMode(.always)
+            XCTAssertTrue(engine.isRoutingThroughFX)
+            let aggregate = try XCTUnwrap(hardware.aggregates.first)
+            XCTAssertEqual(bufferSizeCalls(hardware), [.setBufferFrameSize(device: aggregate, frames: frames)],
+                           "default output \(String(describing: defaultOutput))")
+
+            assertShutdownLeavesNothing(engine, hardware)
+        }
+    }
+
+    func testDirectMonitoringRequestsALargerBufferOnlyWhenTheSeirenIsTheDefaultOutput() {
+        for (defaultOutput, frames) in [(seiren.id, 512), (headset.id, 128), (nil, 128)] as [(AudioObjectID?, UInt32)] {
+            let hardware = directHardware(defaultOutput: defaultOutput)
+            let engine = makeEngine(on: hardware)
+
+            engine.setMode(.always)
+            XCTAssertEqual(hardware.runningIOProcs, [IOProc(kind: .monitor, device: seiren.id)])
+            XCTAssertEqual(bufferSizeCalls(hardware), [.setBufferFrameSize(device: seiren.id, frames: frames)],
+                           "default output \(String(describing: defaultOutput))")
+
+            assertShutdownLeavesNothing(engine, hardware)
+        }
+    }
+
+    func testDefaultOutputMovingToTheSeirenAndBackResizesTheRunningRouteWithoutARestart() throws {
+        for hardware in [fxHardware(defaultOutput: headset.id), directHardware(defaultOutput: headset.id)] {
+            let engine = makeEngine(on: hardware)
+            engine.setMode(.always)
+            let device = hardware.aggregates.first ?? seiren.id
+
+            var mark = hardware.calls.count
+            changeDefaultOutput(to: seiren.id, on: hardware)
+            XCTAssertEqual(Array(hardware.calls[mark...]), [.setBufferFrameSize(device: device, frames: 512)])
+
+            mark = hardware.calls.count
+            changeDefaultOutput(to: headset.id, on: hardware)
+            XCTAssertEqual(Array(hardware.calls[mark...]), [.setBufferFrameSize(device: device, frames: 128)])
+            XCTAssertEqual(engine.state, .running)
+
+            assertShutdownLeavesNothing(engine, hardware)
+        }
+    }
+
+    func testDefaultOutputMovingBetweenOtherDevicesLeavesTheBufferSizeAlone() {
+        let hardware = fxHardware(defaultOutput: headset.id)
+        let engine = makeEngine(on: hardware)
+        engine.setMode(.always)
+        XCTAssertEqual(engine.state, .running)
+
+        let mark = hardware.calls.count
+        changeDefaultOutput(to: speakers.id, on: hardware)
+        XCTAssertEqual(Array(hardware.calls[mark...]), [])
+
+        assertShutdownLeavesNothing(engine, hardware)
+    }
+
+    func testFailedBufferSizeChangeKeepsTheRouteRunningAndIsLogged() throws {
+        let hardware = fxHardware(defaultOutput: headset.id)
+        let engine = makeEngine(on: hardware)
+        engine.setMode(.always)
+        let aggregate = try XCTUnwrap(hardware.aggregates.first)
+        let status = kAudioHardwareUnsupportedOperationError
+        hardware.bufferFrameSizeResults = [status]
+
+        let mark = hardware.calls.count
+        let marker = logMarker()
+        changeDefaultOutput(to: seiren.id, on: hardware)
+        XCTAssertEqual(Array(hardware.calls[mark...]), [.setBufferFrameSize(device: aggregate, frames: 512)])
+        XCTAssertEqual(engine.state, .running)
+        XCTAssertEqual(hardware.runningIOProcs, [IOProc(kind: .route, device: aggregate)])
+        XCTAssertEqual(routeLogEntries(since: marker).filter { $0.contains("status=\(status)") }.count, 1)
+
+        assertShutdownLeavesNothing(engine, hardware)
+    }
+
+    func testDefaultOutputChangeWithNoRouteRunningAppliesToTheNextStart() throws {
+        let hardware = fxHardware(defaultOutput: headset.id)
+        let engine = makeEngine(on: hardware)
+
+        changeDefaultOutput(to: seiren.id, on: hardware)
+        XCTAssertEqual(hardware.calls, [])
+
+        engine.setMode(.always)
+        let aggregate = try XCTUnwrap(hardware.aggregates.first)
+        XCTAssertEqual(bufferSizeCalls(hardware), [.setBufferFrameSize(device: aggregate, frames: 512)])
+
+        // The same after a route has run and stopped.
+        engine.setMode(.off)
+        let mark = hardware.calls.count
+        changeDefaultOutput(to: headset.id, on: hardware)
+        XCTAssertEqual(Array(hardware.calls[mark...]), [])
+
+        engine.setMode(.always)
+        let nextAggregate = try XCTUnwrap(hardware.aggregates.first)
+        XCTAssertEqual(bufferSizeCalls(hardware, since: mark),
+                       [.setBufferFrameSize(device: nextAggregate, frames: 128)])
+
+        assertShutdownLeavesNothing(engine, hardware)
+    }
+
+    func testPreferredBufferFramesOverrideTheDefaultOutputRule() {
+        for makeHardware in [fxHardware, directHardware] {
+            for defaultOutput in [seiren.id, headset.id, nil] {
+                let hardware = makeHardware(defaultOutput)
+                let engine = makeEngine(on: hardware, preferredBufferFrames: 256)
+                changeDefaultOutput(to: speakers.id, on: hardware)
+                changeDefaultOutput(to: defaultOutput, on: hardware)
+                XCTAssertEqual(hardware.calls, [])
+
+                engine.setMode(.always)
+                let device = hardware.aggregates.first ?? seiren.id
+                for newDefault in [seiren.id, headset.id, speakers.id] {
+                    changeDefaultOutput(to: newDefault, on: hardware)
+                }
+                XCTAssertEqual(engine.state, .running)
+                XCTAssertEqual(bufferSizeCalls(hardware), [.setBufferFrameSize(device: device, frames: 256)])
+
+                assertShutdownLeavesNothing(engine, hardware)
+            }
+        }
+    }
+
+    func testEachBufferSizeRequestIsLoggedOnce() {
+        for hardware in [fxHardware(defaultOutput: seiren.id), directHardware(defaultOutput: seiren.id)] {
+            let engine = makeEngine(on: hardware)
+            let marker = logMarker()
+
+            engine.setMode(.always)
+            changeDefaultOutput(to: headset.id, on: hardware)
+            changeDefaultOutput(to: speakers.id, on: hardware)
+            changeDefaultOutput(to: seiren.id, on: hardware)
+
+            let entries = routeLogEntries(since: marker).filter { $0.hasPrefix("buffer frames=") }
+            XCTAssertEqual(entries, ["buffer frames=512 (the microphone is the default output)",
+                                     "buffer frames=128",
+                                     "buffer frames=512 (the microphone is the default output)"])
+            assertShutdownLeavesNothing(engine, hardware)
+        }
+    }
+
     // MARK: Helpers
 
     /// Runs the route IOProc on one buffer of 0.5, with one output buffer per
@@ -1975,16 +2125,38 @@ final class MonitorEngineScenarioTests: XCTestCase {
     }
 
     private func stallLogEntries(since marker: String) -> [String] {
+        routeLogEntries(since: marker).filter { $0.hasPrefix("route stalled") }
+    }
+
+    private func routeLogEntries(since marker: String) -> [String] {
         let recent = EventLog.shared.recent
         let start = recent.lastIndex { $0.message == marker } ?? recent.startIndex
-        return recent[start...].filter { $0.category == .route && $0.message.hasPrefix("route stalled") }
-            .map(\.message)
+        return recent[start...].filter { $0.category == .route }.map(\.message)
     }
 
     private func makeEngine(on hardware: FakeAudioHardware,
+                            preferredBufferFrames: UInt32? = nil,
                             microphoneAccess: (@MainActor () -> MonitorEngine.MicrophoneAccess)? = nil)
         -> MonitorEngine {
-        MonitorEngine(microphoneAccess: microphoneAccess, hardware: hardware, clock: clock)
+        MonitorEngine(preferredBufferFrames: preferredBufferFrames, microphoneAccess: microphoneAccess,
+                      hardware: hardware, clock: clock)
+    }
+
+    private func fxHardware(defaultOutput: AudioObjectID?) -> FakeAudioHardware {
+        let hardware = FakeAudioHardware(devices: [seiren, headset, speakers, fx, fxFeeder], clock: clock)
+        hardware.defaultOutputID = defaultOutput
+        return hardware
+    }
+
+    private func directHardware(defaultOutput: AudioObjectID?) -> FakeAudioHardware {
+        let hardware = FakeAudioHardware(devices: [seiren, headset, speakers], clock: clock)
+        hardware.defaultOutputID = defaultOutput
+        return hardware
+    }
+
+    private func changeDefaultOutput(to device: AudioObjectID?, on hardware: FakeAudioHardware) {
+        hardware.defaultOutputID = device
+        hardware.fireDefaultOutputChanged()
     }
 
     @MainActor
@@ -2019,6 +2191,12 @@ final class MonitorEngineScenarioTests: XCTestCase {
             case .setBufferFrameSize, .setStreamUsage: false
             default: true
             }
+        }
+    }
+
+    private func bufferSizeCalls(_ hardware: FakeAudioHardware, since index: Int = 0) -> [Call] {
+        hardware.calls[index...].filter {
+            if case .setBufferFrameSize = $0 { true } else { false }
         }
     }
 

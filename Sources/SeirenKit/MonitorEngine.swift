@@ -511,7 +511,7 @@ public final class MonitorEngine {
     // MARK: Private
 
     private let deviceNameMatch: String
-    private let preferredBufferFrames: UInt32
+    private let preferredBufferFrames: UInt32?
     private let autoPollInterval: TimeInterval
     private let fallbackEnabled: Bool
     private let microphoneAccess: (@MainActor () -> MicrophoneAccess)?
@@ -524,6 +524,7 @@ public final class MonitorEngine {
     private var isShutdown = false
     private var procID: AudioDeviceIOProcID?      // live IOProc, if running
     private var procDeviceID: AudioObjectID?      // device the IOProc is attached to (Seiren or aggregate)
+    private var requestedBufferFrames: UInt32?    // size last requested on `procDeviceID`
     private var aggregateID: AudioObjectID?       // private aggregate, when routing through SeirenFX
     /// An aggregate of ours that the HAL failed to destroy. It still holds
     /// `aggregateUID`, so it is destroyed again before another is created.
@@ -578,10 +579,15 @@ public final class MonitorEngine {
 
     /// - Parameters:
     ///   - deviceNameMatch: case-insensitive substring of the target device name.
-    ///   - preferredBufferFrames: best-effort I/O buffer size applied when the
-    ///     IOProc starts; smaller = lower monitoring latency. The HAL clamps it to
-    ///     the device's allowed range, and a failure to apply is non-fatal. 128
-    ///     frames ≈ 2.7 ms at 48 kHz.
+    ///   - preferredBufferFrames: best-effort I/O buffer size; smaller = lower
+    ///     monitoring latency. Nil requests 512 frames while the source
+    ///     microphone is the Mac's default output device and 128 otherwise:
+    ///     the size applies to the whole device, and playback through the
+    ///     microphone's headphones can drop out at 128. The size is requested
+    ///     when the IOProc starts and again when a change of default output
+    ///     changes it. A value is requested as is, whatever the default output.
+    ///     The HAL clamps the size to the device's allowed range, and a failure
+    ///     to apply is non-fatal. At 48 kHz, 128 frames ≈ 2.7 ms and 512 ≈ 10.7 ms.
     ///   - autoPollInterval: recorder heartbeat in seconds, supplementing FX's
     ///     running-state listener for prompt call detection. It also rechecks
     ///     a listed microphone that is not ready yet.
@@ -594,7 +600,7 @@ public final class MonitorEngine {
     ///     returns is then reported as `.permissionDenied`. A host that reports
     ///     `.granted` gets those codes as ordinary `.failed` starts instead.
     public convenience init(deviceNameMatch: String = "seiren",
-                            preferredBufferFrames: UInt32 = 128,
+                            preferredBufferFrames: UInt32? = nil,
                             autoPollInterval: TimeInterval = 1.5,
                             fallbackEnabled: Bool = true,
                             microphoneAccess: (@MainActor () -> MicrophoneAccess)? = nil) {
@@ -606,7 +612,7 @@ public final class MonitorEngine {
     /// The same engine on the given hardware and clock. Tests pass fakes; the
     /// public initializer passes Core Audio and the system clock.
     package init(deviceNameMatch: String = "seiren",
-                 preferredBufferFrames: UInt32 = 128,
+                 preferredBufferFrames: UInt32? = nil,
                  autoPollInterval: TimeInterval = 1.5,
                  fallbackEnabled: Bool = true,
                  microphoneAccess: (@MainActor () -> MicrophoneAccess)? = nil,
@@ -985,6 +991,7 @@ public final class MonitorEngine {
     private struct FXRoute {
         var aggregate: AudioObjectID
         var proc: AudioDeviceIOProcID
+        var bufferFrames: UInt32
         var aggregateMS: Double
         var startTime: UInt64
         var startMS: Double
@@ -995,6 +1002,30 @@ public final class MonitorEngine {
         /// `AudioDeviceStart` returned a status that probably means no microphone access.
         case permissionDenied(OSStatus)
         case failed(OSStatus)
+    }
+
+    /// The buffer size a route from `source` should run at; see `preferredBufferFrames`.
+    private func bufferFrames(for source: AudioObjectID) -> UInt32 {
+        preferredBufferFrames ?? (hardware.defaultOutputDevice() == source ? 512 : 128)
+    }
+
+    private func requestBufferFrames(_ frames: UInt32, on device: AudioObjectID) {
+        let isForDefaultOutput = preferredBufferFrames == nil && frames == 512
+        EventLog.shared.log(category: .route, message: "buffer frames=\(frames)" +
+            (isForDefaultOutput ? " (the microphone is the default output)" : ""))
+        let status = hardware.setBufferFrameSize(device, frames)
+        if status != noErr {
+            EventLog.shared.log(category: .route, message: "setting \(frames) buffer frames failed: status=\(status)")
+        }
+    }
+
+    /// Applies a change of default output to the running device, without a restart.
+    private func updateBufferFrames() {
+        guard let device = procDeviceID, let route = procRoute else { return }
+        let frames = bufferFrames(for: route.sourceID)
+        guard frames != requestedBufferFrames else { return }
+        requestedBufferFrames = frames
+        requestBufferFrames(frames, on: device)
     }
 
     /// Creates the aggregate and starts `routeIOProc` on it. A failed start
@@ -1011,7 +1042,8 @@ public final class MonitorEngine {
             }
             return .failed(kAudioHardwareUnspecifiedError)
         }
-        hardware.setBufferFrameSize(agg, preferredBufferFrames)
+        let frames = bufferFrames(for: source)
+        requestBufferFrames(frames, on: agg)
         configureSampleRate(hardware.nominalRate(agg))
 
         let (created, createdID) = hardware.createIOProc(on: agg, routeIOProc)
@@ -1036,13 +1068,14 @@ public final class MonitorEngine {
             destroyAggregate(agg)
             return isProbablyPermissionError(started) ? .permissionDenied(started) : .failed(started)
         }
-        return .started(FXRoute(aggregate: agg, proc: pid, aggregateMS: aggregateMS,
+        return .started(FXRoute(aggregate: agg, proc: pid, bufferFrames: frames, aggregateMS: aggregateMS,
                                 startTime: startTime, startMS: startMS))
     }
 
     private func adoptFXRoute(_ route: FXRoute) {
         procID = route.proc
         procDeviceID = route.aggregate
+        requestedBufferFrames = route.bufferFrames
         aggregateID = route.aggregate
         isRoutingThroughFX = true
         state = .running
@@ -1087,7 +1120,8 @@ public final class MonitorEngine {
             state = fxFailure.map { .failed($0) } ?? .needsFX
             return nil
         }
-        hardware.setBufferFrameSize(source, preferredBufferFrames)   // best-effort latency cut
+        let frames = bufferFrames(for: source)
+        requestBufferFrames(frames, on: source)
         configureSampleRate(hardware.nominalRate(source))
 
         let (created, createdID) = hardware.createIOProc(on: source, monitorIOProc)
@@ -1109,6 +1143,7 @@ public final class MonitorEngine {
         }
         procID = pid
         procDeviceID = source
+        requestedBufferFrames = frames
         state = .running
         logRouteStart(aggregateMS: nil, startTime: startTime, startMS: startMS)
         installSampleRateListener(on: source)
@@ -1192,6 +1227,7 @@ public final class MonitorEngine {
         }
         procID = nil
         procDeviceID = nil
+        requestedBufferFrames = nil
         procRoute = nil
         if let agg = aggregateID {
             destroyAggregate(agg)
@@ -1285,11 +1321,12 @@ public final class MonitorEngine {
                 self.reconcile()
             }
         }
-        // The route never follows the default output; this listener only logs.
+        // The route never follows the default output; only its buffer size does.
         if defaultOutputListener == nil {
             defaultOutputListener = hardware.addListener(for: .defaultOutput) { [weak self] in
                 guard let self else { return }
                 self.logDefaultDevice("output", self.hardware.defaultOutputDevice())
+                self.updateBufferFrames()
             }
         }
     }
