@@ -16,8 +16,9 @@ final class MicrophonePermissionTests: XCTestCase {
 
     func testFirstPermissionResponseAppliesModeEvenWhenDenied() async {
         for granted in [false, true] {
-            let engine = MonitorEngine(deviceNameMatch: "no-such-device-xyzzy", fallbackEnabled: false,
-                                       microphoneAccess: { granted ? .granted : .denied })
+            let clock = FakeClock()
+            let audio = FakeAudioHardware(clock: clock)
+            let engine = MonitorEngine(microphoneAccess: { granted ? .granted : .denied }, hardware: audio, clock: clock)
             defer { engine.shutdown() }
             let applied = expectation(description: "Mode applied after permission response: \(granted)")
             var requested = false

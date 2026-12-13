@@ -341,6 +341,7 @@ final class MixerEngineFakeHardwareTests: XCTestCase {
         startRecording(obs, on: hardware)
         var times = [clock.uptime]
         times += attemptTimes(5, on: hardware)
+        guard times.count == 6 else { return XCTFail("expected 6 attempts, got \(times.count)") }
 
         // The 1.5 s poll makes each attempt, so it lands up to 1.5 s after the delay.
         for (index, delay) in [5.0, 10, 20, 60, 60].enumerated() {
