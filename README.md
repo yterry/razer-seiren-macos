@@ -115,13 +115,13 @@ When the latest release is newer than the running app, the 🎙 menu shows **Ver
 The app does not install anything itself: Homebrew users run the `brew upgrade` line above, and zip users download the new zip.
 A failed request shows nothing, and a build without a release version skips the check: a build from source and a packaged build without a `VERSION` both report `0.0.0-dev`.
 
-To turn the check off, run this in Terminal and then quit and relaunch the app:
+To turn the check off, choose **Check for updates daily** in the 🎙 menu so it is no longer checked, or run this in Terminal and then quit and relaunch the app:
 
 ```sh
 defaults write com.yterry.seiren-mac updates.checkEnabled -bool false
 ```
 
-To turn it back on, run `defaults delete com.yterry.seiren-mac updates.checkEnabled` and relaunch.
+To turn it back on, choose the item again, or run `defaults delete com.yterry.seiren-mac updates.checkEnabled` and relaunch.
 
 ## First run
 

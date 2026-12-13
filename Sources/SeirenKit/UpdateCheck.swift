@@ -62,27 +62,53 @@ public final class UpdateChecker {
     private let now: () -> Date
     /// When the last check that GitHub answered started.
     private var lastCheck: Date?
-    private var timer: Timer?
+    private let clock: any EngineClock
+    private var timer: (any EngineTimer)?
+    /// The last check the checker started on its own, so tests can wait for it.
+    package private(set) var lastCheckTask: Task<Void, Never>?
 
     static let checkInterval: TimeInterval = 24 * 60 * 60
 
-    public init(settings: Settings, runningVersion: String,
-                fetch: @escaping Fetch = UpdateChecker.fetchFromNetwork,
-                now: @escaping () -> Date = Date.init) {
+    public convenience init(settings: Settings, runningVersion: String,
+                            fetch: @escaping Fetch = UpdateChecker.fetchFromNetwork,
+                            now: @escaping () -> Date = Date.init) {
+        self.init(settings: settings, runningVersion: runningVersion, fetch: fetch, now: now, clock: SystemClock())
+    }
+
+    /// `clock` runs the hourly tick; the public initializer passes the system
+    /// clock. `now` stays separate because the 24 hours between checks include
+    /// the time the Mac was asleep, which the clock's uptime leaves out.
+    package init(settings: Settings, runningVersion: String, fetch: @escaping Fetch,
+                 now: @escaping () -> Date, clock: any EngineClock) {
         self.settings = settings
         self.runningVersion = ReleaseVersion(runningVersion)
         self.fetch = fetch
         self.now = now
+        self.clock = clock
     }
 
     /// Checks now and then once a day. An hourly timer compares the clock with
     /// the last check, because a timer's own interval stops while the Mac sleeps,
     /// and tries again on its next tick after a check that failed.
     public func start() {
-        Task { await check() }
-        timer = Timer.scheduledTimer(withTimeInterval: 60 * 60, repeats: true) { [weak self] _ in
-            Task { @MainActor in await self?.checkIfDue() }
+        startCheckIfDue()
+        timer = clock.schedule(after: 60 * 60, repeats: true) { [weak self] in self?.startCheckIfDue() }
+    }
+
+    /// The app calls this after it changes `Settings.updateCheckEnabled`.
+    /// Turned off, a release found earlier is no longer offered. Turned on, a
+    /// check that is due starts at once.
+    public func settingChanged() {
+        if settings.updateCheckEnabled {
+            startCheckIfDue()
+        } else if available != nil {
+            available = nil
+            onChange?()
         }
+    }
+
+    private func startCheckIfDue() {
+        lastCheckTask = Task { await checkIfDue() }
     }
 
     /// Checks when no check has been answered yet, or 24 hours or more have
@@ -94,13 +120,15 @@ public final class UpdateChecker {
 
     /// One check. Makes no request when the check is turned off or the running
     /// app is a development build. Only a 200 response whose body parses counts
-    /// as the day's check.
+    /// as the day's check, and an answer that arrives after the check was turned
+    /// off is dropped.
     public func check() async {
         guard settings.updateCheckEnabled, let runningVersion else { return }
         let started = now()
         guard let (data, response) = try? await fetch(URLRequest(url: Self.latestReleaseURL)),
               (response as? HTTPURLResponse)?.statusCode == 200,
-              let latest = try? JSONDecoder().decode(LatestRelease.self, from: data)
+              let latest = try? JSONDecoder().decode(LatestRelease.self, from: data),
+              settings.updateCheckEnabled
         else { return }
         lastCheck = started
         guard let version = ReleaseVersion(latest.tag_name),

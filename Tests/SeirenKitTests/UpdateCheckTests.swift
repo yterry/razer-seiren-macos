@@ -279,4 +279,135 @@ final class UpdateCheckTests: XCTestCase {
             XCTAssertNil(checker.available)
         }
     }
+
+    // MARK: Started checks
+
+    private struct Rig {
+        let checker: UpdateChecker
+        let settings: Settings
+        let clock: FakeClock
+
+        /// Moves time forward one hour at a time, waiting for the check each tick starts.
+        @MainActor
+        func advance(hours: Int) async {
+            for _ in 0..<hours {
+                clock.advance(by: 60 * 60)
+                await checker.lastCheckTask?.value
+            }
+        }
+    }
+
+    /// A checker in version 1.0.0 whose hourly tick and wall clock both follow one fake clock.
+    private func makeRig(_ github: FakeGitHub, enabled: Bool = true) throws -> Rig {
+        let defaults = try makeDefaults()
+        if !enabled { defaults.set(false, forKey: "updates.checkEnabled") }
+        let settings = Settings(defaults)
+        let clock = FakeClock()
+        let checker = UpdateChecker(settings: settings, runningVersion: "1.0.0", fetch: github.fetch,
+                                    now: { Date(timeIntervalSinceReferenceDate: 800_000_000 + clock.uptime) },
+                                    clock: clock)
+        return Rig(checker: checker, settings: settings, clock: clock)
+    }
+
+    func testStartMakesOneRequestAtOnce() async throws {
+        let github = FakeGitHub(latestTag: "v1.0.0")
+        let rig = try makeRig(github)
+
+        rig.checker.start()
+        await rig.checker.lastCheckTask?.value
+
+        XCTAssertEqual(github.requests.count, 1)
+    }
+
+    func testTickRetriesAnHourAfterAFailedAnswer() async throws {
+        let github = FakeGitHub(status: 500, body: "")
+        let rig = try makeRig(github)
+        rig.checker.start()
+        await rig.checker.lastCheckTask?.value
+        XCTAssertEqual(github.requests.count, 1)
+
+        await rig.advance(hours: 1)
+
+        XCTAssertEqual(github.requests.count, 2)
+    }
+
+    func testTickChecksAgain24HoursAfterAnAnswer() async throws {
+        let github = FakeGitHub(latestTag: "v1.0.0")
+        let rig = try makeRig(github)
+        rig.checker.start()
+        await rig.checker.lastCheckTask?.value
+
+        await rig.advance(hours: 23)
+        XCTAssertEqual(github.requests.count, 1)
+
+        await rig.advance(hours: 1)
+        XCTAssertEqual(github.requests.count, 2)
+    }
+
+    func testStartWithTheCheckTurnedOffMakesNoRequestOnAnyTick() async throws {
+        let github = FakeGitHub(latestTag: "v9.0.0")
+        let rig = try makeRig(github, enabled: false)
+
+        rig.checker.start()
+        await rig.checker.lastCheckTask?.value
+        await rig.advance(hours: 48)
+
+        XCTAssertEqual(github.requests.count, 0)
+    }
+
+    func testTurningTheCheckOffClearsTheFoundRelease() async throws {
+        let rig = try makeRig(FakeGitHub(latestTag: "v9.0.0"))
+        rig.checker.start()
+        await rig.checker.lastCheckTask?.value
+        XCTAssertEqual(rig.checker.available?.version.description, "9.0.0")
+        var changes = 0
+        rig.checker.onChange = { changes += 1 }
+
+        rig.settings.updateCheckEnabled = false
+        rig.checker.settingChanged()
+        await rig.checker.lastCheckTask?.value
+
+        XCTAssertNil(rig.checker.available)
+        XCTAssertEqual(changes, 1)
+    }
+
+    func testTurningTheCheckOnMakesARequestOnlyWhenOneIsDue() async throws {
+        for (answeredHoursAgo, requests) in [(nil, 1), (23, 0), (24, 1)] as [(Int?, Int)] {
+            let github = FakeGitHub(latestTag: "v1.0.0")
+            let rig = try makeRig(github)
+            if let answeredHoursAgo {
+                await rig.checker.check()
+                rig.clock.advance(by: TimeInterval(answeredHoursAgo) * 60 * 60)
+            }
+            let before = github.requests.count
+            rig.settings.updateCheckEnabled = false
+            rig.checker.settingChanged()
+
+            rig.settings.updateCheckEnabled = true
+            rig.checker.settingChanged()
+            await rig.checker.lastCheckTask?.value
+
+            XCTAssertEqual(github.requests.count - before, requests, "answered \(String(describing: answeredHoursAgo)) hours ago")
+        }
+    }
+
+    /// A request can still be waiting for GitHub when the check is turned off.
+    func testAnswerThatArrivesAfterTheCheckWasTurnedOffShowsNothing() async throws {
+        let github = FakeGitHub(latestTag: "v9.0.0")
+        let settings = Settings(try makeDefaults())
+        let checker = UpdateChecker(settings: settings, runningVersion: "1.0.0", fetch: { request in
+            await MainActor.run { settings.updateCheckEnabled = false }
+            return try await github.fetch(request)
+        })
+
+        await checker.check()
+        XCTAssertEqual(github.requests.count, 1)
+        XCTAssertNil(checker.available)
+
+        // The dropped answer is not the day's check, so turning it back on asks again.
+        settings.updateCheckEnabled = true
+        checker.settingChanged()
+        await checker.lastCheckTask?.value
+        XCTAssertEqual(github.requests.count, 2)
+    }
 }

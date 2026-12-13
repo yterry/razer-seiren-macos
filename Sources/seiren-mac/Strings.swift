@@ -124,6 +124,9 @@ enum Strings {
     static func newRelease(_ version: String) -> String {
         String(format: NSLocalizedString("menu.newRelease", bundle: .main, value: "Version %@ is available", comment: "Menu item; %@ is a version number"), version)
     }
+    static var checkForUpdatesDaily: String {
+        NSLocalizedString("menu.checkForUpdatesDaily", bundle: .main, value: "Check for updates daily", comment: "Menu item with a checkmark")
+    }
     static var copyDiagnostics: String {
         NSLocalizedString("menu.copyDiagnostics", bundle: .main, value: "Copy Diagnostics", comment: "Menu item")
     }

@@ -35,7 +35,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, MonitorEngineDelegate,
     let settings: Settings
     private let requestMicrophoneAccess: @MainActor (@escaping @MainActor () -> Void) -> Void
     let launchAtLoginStatus: @MainActor () -> SMAppService.Status
-    private lazy var updateChecker = UpdateChecker(settings: settings, runningVersion: Self.appVersion)
+    private let updateChecker: UpdateChecker
     var levelSlider: NSSlider?
     var mixerMenu: NSMenu?
     var mixerRows: [MixerChannelView] = []
@@ -63,15 +63,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate, MonitorEngineDelegate,
     // MARK: - Lifecycle
 
     /// Tests pass engines on fake hardware, their own settings, a
-    /// permission request that never reaches macOS and a fixed login item status.
+    /// permission request that never reaches macOS, a fixed login item status
+    /// and, to test the update check, a checker with a fake request.
     init(engine: MonitorEngine, mixer: MixerEngine, settings: Settings,
          requestMicrophoneAccess: @escaping @MainActor (@escaping @MainActor () -> Void) -> Void,
-         launchAtLoginStatus: @escaping @MainActor () -> SMAppService.Status) {
+         launchAtLoginStatus: @escaping @MainActor () -> SMAppService.Status,
+         updateChecker: UpdateChecker? = nil) {
         self.engine = engine
         self.mixer = mixer
         self.settings = settings
         self.requestMicrophoneAccess = requestMicrophoneAccess
         self.launchAtLoginStatus = launchAtLoginStatus
+        self.updateChecker = updateChecker ?? UpdateChecker(settings: settings, runningVersion: Self.appVersion)
         super.init()
     }
 
@@ -379,11 +382,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate, MonitorEngineDelegate,
 
         menu.addItem(.separator())
 
-        // 7. Versions, and a bug report that needs no Swift toolchain.
+        // 7. Versions, the update check, and a bug report that needs no Swift toolchain.
         menu.addItem(disabledItem(Strings.versionLine(app: Self.appVersion, installedFX: Self.installedFXVersion)))
         if let release = updateChecker.available {
             menu.addItem(Self.newReleaseItem(release, target: self))
         }
+        let updateCheck = NSMenuItem(title: Strings.checkForUpdatesDaily,
+                                     action: #selector(toggleUpdateCheck), keyEquivalent: "")
+        updateCheck.target = self
+        updateCheck.state = settings.updateCheckEnabled ? .on : .off
+        menu.addItem(updateCheck)
         let copy = NSMenuItem(title: Strings.copyDiagnostics, action: #selector(copyDiagnostics), keyEquivalent: "")
         copy.target = self
         menu.addItem(copy)
@@ -549,6 +557,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, MonitorEngineDelegate,
             return
         }
         engine.setStandbyAllowed(!screensAsleep && !systemAsleep && !sessionInactive)
+    }
+
+    @objc private func toggleUpdateCheck() {
+        settings.updateCheckEnabled.toggle()
+        updateChecker.settingChanged()
+        rebuildMenu()
     }
 
     @objc private func retryAudio() {

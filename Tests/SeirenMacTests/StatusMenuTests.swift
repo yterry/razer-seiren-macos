@@ -114,7 +114,8 @@ final class StatusMenuTests: XCTestCase {
     /// `preferences` are in the suite before the app's `Settings` reads it.
     private func makeApp(devices: [Device], preferences: [String: Any] = [:],
                          microphoneAccess: MonitorEngine.MicrophoneAccess = .granted,
-                         configure: (FakeAudioHardware) -> Void = { _ in }) throws -> Rig {
+                         configure: (FakeAudioHardware) -> Void = { _ in },
+                         makeUpdateChecker: (Settings) -> UpdateChecker? = { _ in nil }) throws -> Rig {
         let directory = FileManager.default.temporaryDirectory
             .appendingPathComponent("SeirenMacTests.StatusMenuTests.\(UUID().uuidString)")
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
@@ -130,8 +131,10 @@ final class StatusMenuTests: XCTestCase {
         ], clock: clock)
         let engine = MonitorEngine(microphoneAccess: { microphoneAccess }, hardware: audio, clock: clock)
         let mixer = MixerEngine(hardware: mixerHardware, clock: clock)
-        let app = AppDelegate(engine: engine, mixer: mixer, settings: Settings(defaults),
-                              requestMicrophoneAccess: { $0() }, launchAtLoginStatus: { .notRegistered })
+        let settings = Settings(defaults)
+        let app = AppDelegate(engine: engine, mixer: mixer, settings: settings,
+                              requestMicrophoneAccess: { $0() }, launchAtLoginStatus: { .notRegistered },
+                              updateChecker: makeUpdateChecker(settings))
         addTeardownBlock { @MainActor in
             // The EQ and the gate live in process-wide DSP state.
             engine.setEQEnabled(false)
@@ -324,5 +327,109 @@ final class StatusMenuTests: XCTestCase {
         XCTAssertTrue(app.engine.eqEnabled)
         XCTAssertEqual(app.engine.inputPreference, .device(uid: "seiren-uid"))
         XCTAssertEqual(app.engine.gateThreshold, -40)
+    }
+
+    // MARK: Update check
+
+    /// Answers every request with release 9.9.9 and counts them, so no test touches the network.
+    private final class FakeReleases: @unchecked Sendable {
+        private let lock = NSLock()
+        private var count = 0
+
+        var requestCount: Int { lock.withLock { count } }
+
+        var fetch: UpdateChecker.Fetch {
+            { request in
+                self.lock.withLock { self.count += 1 }
+                let response = HTTPURLResponse(url: request.url!, statusCode: 200, httpVersion: nil, headerFields: nil)!
+                return (Data(#"{"tag_name": "v9.9.9"}"#.utf8), response)
+            }
+        }
+    }
+
+    @MainActor
+    private struct UpdateRig {
+        let app: AppDelegate
+        let defaults: UserDefaults
+        let checker: UpdateChecker
+        let releases: FakeReleases
+        let clock: FakeClock
+
+        /// The menu as it is now, without building it again.
+        var titles: [String] { app.statusMenu.items.map(\.title) }
+
+        func updateCheckItem() throws -> NSMenuItem {
+            try XCTUnwrap(app.statusMenu.items.first { $0.title == "Check for updates daily" }, "\(titles)")
+        }
+
+        /// What a click on the item does.
+        func chooseUpdateCheckItem() async throws {
+            let item = try updateCheckItem()
+            let target = try XCTUnwrap(item.target as? NSObject)
+            target.perform(try XCTUnwrap(item.action), with: item)
+            await checker.lastCheckTask?.value
+        }
+    }
+
+    /// An app whose checker runs as version 1.0.0 on a fake clock and has made its first check.
+    private func makeUpdateApp(preferences: [String: Any] = [:]) async throws -> UpdateRig {
+        let releases = FakeReleases()
+        let clock = FakeClock()
+        var checker: UpdateChecker?
+        let rig = try makeApp(devices: [seiren], preferences: preferences, makeUpdateChecker: { settings in
+            checker = UpdateChecker(settings: settings, runningVersion: "1.0.0", fetch: releases.fetch,
+                                    now: { Date(timeIntervalSinceReferenceDate: 800_000_000 + clock.uptime) },
+                                    clock: clock)
+            return checker
+        })
+        let updateRig = UpdateRig(app: rig.app, defaults: rig.defaults, checker: try XCTUnwrap(checker),
+                                  releases: releases, clock: clock)
+        updateRig.checker.start()
+        await updateRig.checker.lastCheckTask?.value
+        rig.app.populateStatusMenu()
+        return updateRig
+    }
+
+    func testUpdateCheckItemFollowsTheVersionLines() async throws {
+        let rig = try await makeUpdateApp()
+
+        let version = try XCTUnwrap(rig.titles.firstIndex { $0.contains(" · Seiren FX ") }, "\(rig.titles)")
+        XCTAssertEqual(Array(rig.titles[(version + 1)...].prefix(3)),
+                       ["Version 9.9.9 is available", "Check for updates daily", "Copy Diagnostics"])
+        XCTAssertEqual(try rig.updateCheckItem().state, .on)
+    }
+
+    func testTurningTheUpdateCheckOffRemovesTheReleaseLineAndStopsTheRequests() async throws {
+        let rig = try await makeUpdateApp()
+        XCTAssertTrue(rig.titles.contains("Version 9.9.9 is available"), "\(rig.titles)")
+        XCTAssertEqual(rig.releases.requestCount, 1)
+
+        try await rig.chooseUpdateCheckItem()
+
+        XCTAssertFalse(Settings(rig.defaults).updateCheckEnabled)
+        XCTAssertFalse(rig.titles.contains("Version 9.9.9 is available"), "\(rig.titles)")
+        XCTAssertEqual(try rig.updateCheckItem().state, .off)
+        for _ in 0..<48 {
+            rig.clock.advance(by: 60 * 60)
+            await rig.checker.lastCheckTask?.value
+        }
+        XCTAssertEqual(rig.releases.requestCount, 1)
+    }
+
+    func testTurningTheUpdateCheckOnMakesOneRequest() async throws {
+        let rig = try await makeUpdateApp(preferences: ["updates.checkEnabled": false])
+        XCTAssertEqual(rig.releases.requestCount, 0)
+
+        try await rig.chooseUpdateCheckItem()
+
+        XCTAssertTrue(Settings(rig.defaults).updateCheckEnabled)
+        XCTAssertEqual(try rig.updateCheckItem().state, .on)
+        XCTAssertEqual(rig.releases.requestCount, 1)
+    }
+
+    func testUpdateCheckTurnedOffEarlierShowsUncheckedOnTheFirstMenu() async throws {
+        let rig = try await makeUpdateApp(preferences: ["updates.checkEnabled": false])
+
+        XCTAssertEqual(try rig.updateCheckItem().state, .off)
     }
 }
