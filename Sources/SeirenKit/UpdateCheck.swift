@@ -87,8 +87,8 @@ public final class UpdateChecker {
         self.clock = clock
     }
 
-    /// Checks now and then once a day. An hourly timer compares the clock with
-    /// the last check, because a timer's own interval stops while the Mac sleeps,
+    /// Checks now and then once a day. An hourly timer compares the wall clock
+    /// with the last check, because a timer's own interval stops while the Mac sleeps,
     /// and tries again on its next tick after a check that failed.
     public func start() {
         startCheckIfDue()
@@ -112,7 +112,7 @@ public final class UpdateChecker {
     }
 
     /// Checks when no check has been answered yet, or 24 hours or more have
-    /// passed on the clock since the last check that was.
+    /// passed on the wall clock since the last check that was.
     public func checkIfDue() async {
         if let lastCheck, now().timeIntervalSince(lastCheck) < Self.checkInterval { return }
         await check()
