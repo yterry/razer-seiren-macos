@@ -27,6 +27,12 @@ enum DriverInstaller {
     static var installedVersion: String? { driverVersion(URL(fileURLWithPath: installedPath)) }
 
     static var updateAvailable: Bool {
+        offersUpdate(bundledVersion: bundledVersion, installedVersion: installedVersion, isInstalled: isInstalled)
+    }
+
+    /// Offered when the bundled driver is newer than the installed one, or when
+    /// a driver is installed but its version can't be read.
+    static func offersUpdate(bundledVersion: String?, installedVersion: String?, isInstalled: Bool) -> Bool {
         guard let bundledVersion else { return false }
         guard let installedVersion else { return isInstalled }
         return bundledVersion.compare(installedVersion, options: .numeric) == .orderedDescending

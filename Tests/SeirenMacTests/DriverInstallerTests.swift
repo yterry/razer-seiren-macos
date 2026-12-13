@@ -30,6 +30,20 @@ final class DriverInstallerTests: XCTestCase {
         XCTAssertEqual(slept, .seconds(10))
     }
 
+    func testAnUpdateIsOfferedOnlyWhenTheBundledDriverIsNewerOrTheInstalledVersionIsUnreadable() {
+        func offersUpdate(bundled: String?, installed: String?, isInstalled: Bool = true) -> Bool {
+            DriverInstaller.offersUpdate(bundledVersion: bundled, installedVersion: installed, isInstalled: isInstalled)
+        }
+        XCTAssertTrue(offersUpdate(bundled: "3.0.1", installed: "3.0.0"))
+        XCTAssertTrue(offersUpdate(bundled: "3.10.0", installed: "3.9.0"))
+        XCTAssertFalse(offersUpdate(bundled: "3.0.0", installed: "3.0.0"))
+        XCTAssertFalse(offersUpdate(bundled: "3.9.0", installed: "3.10.0"))
+        XCTAssertTrue(offersUpdate(bundled: "3.0.0", installed: nil))
+        XCTAssertFalse(offersUpdate(bundled: "3.0.0", installed: nil, isInstalled: false))
+        XCTAssertFalse(offersUpdate(bundled: nil, installed: "3.0.0"))
+        XCTAssertFalse(offersUpdate(bundled: nil, installed: nil))
+    }
+
     func testADriverMacOSNeverLoadedIsOfferedAsAFirstInstall() throws {
         for updateAvailable in [false, true] {
             XCTAssertEqual(AppDelegate.offeredDriverAction(fxLoaded: false, needsReinstall: false,

@@ -264,8 +264,7 @@ Users read those titles as the list of changes, so title each pull request as a 
 ### Before tagging
 
 1. Run `make test` on the commit you will tag.
-2. Check whether the driver changed since the last release with `git diff --stat vP.Q.R -- Driver/SeirenFX`.
-   If it did, bump both `CFBundleShortVersionString` and `CFBundleVersion` in `Driver/SeirenFX/Info.plist` to the same new version.
+2. `make test` enforces the driver's version: if anything in `Driver/SeirenFX` except `Tests.c` changed since the last release, it fails until `CFBundleShortVersionString` and `CFBundleVersion` in `Driver/SeirenFX/Info.plist` are raised to the same new version.
    The app offers to update Seiren FX only when the bundled `CFBundleShortVersionString` is higher than the installed one, so a driver change without a bump never reaches users who already have Seiren FX.
 3. If the driver changed, run the on-Mac driver checklist below and record the result of each check in the pull request that bumps the driver version.
 4. Run the release workflow as a signed dry run on the commit you will tag.

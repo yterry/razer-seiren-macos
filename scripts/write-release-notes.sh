@@ -1,6 +1,8 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
+driver_plist="$(dirname "$0")/../Driver/SeirenFX/Info.plist"
+driver_version=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$driver_plist")
 install_url=https://github.com/yterry/razer-seiren-macos/blob/main/README.md#install
 echo "Seiren v${VERSION} for macOS."
 if [[ "$SIGNED" == true ]]; then
@@ -17,3 +19,4 @@ EOF
 fi
 echo "macOS asks for microphone access when you first enable monitoring."
 echo "The Lighting menu asks for Input Monitoring on first use."
+echo "This release includes Seiren FX $driver_version."
