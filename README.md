@@ -245,6 +245,7 @@ Under **🎙 → Voice ▸ Noise suppression** (creator path - needs Seiren FX):
 
 - **Reduce noise (gate)** - a zero-latency downward gate that mutes room hiss / keyboard *between words* and opens instantly on speech.
   No latency, no model download - but, like the EQ, it runs on the Seiren FX route.
+  With the gate selected, the Voice menu offers **Gate for a quiet room** (-60 dBFS), **Gate for a normal room** (-50 dBFS, the default) and **Gate for a noisy room** (-40 dBFS).
 - **Studio Denoise (RNNoise)** - a neural denoiser that strips *steady* background noise (fan, AC, hum, computer) while you talk.
   Best quality.
   It adds ~10 ms of latency, but **only on the SeirenFX broadcast** - your **headphone monitor stays low-latency** (it gets gate + EQ, not Studio), so hearing yourself never feels laggy.

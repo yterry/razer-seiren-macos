@@ -685,6 +685,17 @@ final class MonitorEngineTests: XCTestCase {
         }
     }
 
+    func testGateThresholdIgnoresValuesThatAreNotARoomChoice() {
+        let engine = makeEngine()
+        defer { engine.shutdown() }
+        XCTAssertEqual(engine.gateThreshold, -50)
+        engine.setGateThreshold(-40)
+        for value: Float in [-55, .nan, .infinity] {
+            engine.setGateThreshold(value)
+            XCTAssertEqual(engine.gateThreshold, -40, "after \(value)")
+        }
+    }
+
     func testSampleRateChangesKeepGateAttackAtThreeMilliseconds() {
         let engine = makeEngine()
         defer {

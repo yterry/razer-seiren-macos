@@ -111,6 +111,20 @@ final class MenuStatesTests: XCTestCase {
         }
     }
 
+    func testGateThresholdItemsListTheThreeRoomsAndCheckTheSelectedOne() {
+        let titles = ["Gate for a quiet room", "Gate for a normal room", "Gate for a noisy room"]
+        let thresholds: [Float] = [-60, -50, -40]
+        let target = NSObject()
+        for (threshold, title) in zip(thresholds, titles) {
+            let items = AppDelegate.gateThresholdItems(selected: threshold, target: target)
+            XCTAssertEqual(items.map(\.title), titles)
+            XCTAssertEqual(items.map(\.indentationLevel), [1, 1, 1])
+            XCTAssertEqual(items.map { $0.representedObject as? Float }, thresholds)
+            XCTAssertEqual(items.filter { $0.state == .on }.map(\.title), [title])
+            XCTAssertTrue(items.allSatisfy { $0.isEnabled && $0.target === target })
+        }
+    }
+
     func testALightingErrorOffersTryAgainUnderTheErrorLine() throws {
         let target = NSObject()
         let menu = AppDelegate.lightingMenu(lastError: .noReply, deviceConnected: true, current: nil, target: target)

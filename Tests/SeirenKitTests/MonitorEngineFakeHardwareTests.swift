@@ -92,4 +92,27 @@ final class MonitorEngineFakeHardwareTests: XCTestCase {
         XCTAssertEqual(hardware.calls.last { if case .createAggregate = $0 { true } else { false } },
                        .createAggregate(secondAggregate, subDeviceUIDs: [seiren.uid, fxFeeder.uid]))
     }
+
+    func testGateThresholdChangeLeavesTheRunningRouteAlone() {
+        let hardware = FakeAudioHardware(devices: [seiren, fx, fxFeeder], clock: clock)
+        let engine = makeEngine(on: hardware)
+        defer {
+            engine.setNoiseSuppression(.off)
+            engine.shutdown()
+        }
+        engine.setNoiseSuppression(.gate)
+        engine.setMode(.always)
+        clock.advance(by: 0)
+        XCTAssertEqual(engine.state, .running)
+        XCTAssertTrue(engine.isRoutingThroughFX)
+        let running = hardware.runningIOProcs
+        let calls = hardware.calls
+
+        engine.setGateThreshold(-40)
+        clock.advance(by: 0)
+
+        XCTAssertEqual(engine.gateThreshold, -40)
+        XCTAssertEqual(hardware.calls, calls)
+        XCTAssertEqual(hardware.runningIOProcs, running)
+    }
 }

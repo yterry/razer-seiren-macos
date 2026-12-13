@@ -81,10 +81,16 @@ extension AppDelegate {
                 .forEach(submenu.addItem)
             submenu.addItem(.separator())
             submenu.addItem(disabledItem(Strings.voiceNoiseSuppression))
-            Self.noiseSuppressionItems(selected: engine.noiseSuppression, studioAvailable: engine.studioAvailable,
-                                       isRoutingThroughFX: engine.isRoutingThroughFX,
-                                       hasHeadphones: engine.deviceHasHeadphoneOutput, target: self)
-                .forEach(submenu.addItem)
+            for item in Self.noiseSuppressionItems(selected: engine.noiseSuppression,
+                                                   studioAvailable: engine.studioAvailable,
+                                                   isRoutingThroughFX: engine.isRoutingThroughFX,
+                                                   hasHeadphones: engine.deviceHasHeadphoneOutput, target: self) {
+                submenu.addItem(item)
+                // The checked choice is the selected one, so this is directly below the gate.
+                if engine.noiseSuppression == .gate, item.state == .on {
+                    Self.gateThresholdItems(selected: engine.gateThreshold, target: self).forEach(submenu.addItem)
+                }
+            }
 
             submenu.addItem(.separator())
             submenu.addItem(disabledItem(eqReachCaption()))
@@ -137,6 +143,18 @@ extension AppDelegate {
             items.append(disabledItem(Strings.voiceStudioUsingGate))
         }
         return items
+    }
+
+    static func gateThresholdItems(selected: Float, target: AnyObject?) -> [NSMenuItem] {
+        let titles = [Strings.voiceGateQuietRoom, Strings.voiceGateNormalRoom, Strings.voiceGateNoisyRoom]
+        return zip(titles, MonitorEngine.gateThresholds).map { title, threshold in
+            let item = NSMenuItem(title: title, action: #selector(selectGateThreshold(_:)), keyEquivalent: "")
+            item.target = target
+            item.indentationLevel = 1
+            item.state = selected == threshold ? .on : .off
+            item.representedObject = threshold
+            return item
+        }
     }
 
     /// Honest one-liner about where the EQ is actually heard right now.
@@ -204,6 +222,13 @@ extension AppDelegate {
               let ns = MonitorEngine.NoiseSuppression(rawValue: raw) else { return }
         engine.setNoiseSuppression(ns)
         settings.noiseSuppression = ns
+        rebuildMenu()
+    }
+
+    @objc private func selectGateThreshold(_ sender: NSMenuItem) {
+        guard let threshold = sender.representedObject as? Float else { return }
+        engine.setGateThreshold(threshold)
+        settings.gateThreshold = threshold
         rebuildMenu()
     }
 }
