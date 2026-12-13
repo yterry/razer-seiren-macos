@@ -78,6 +78,20 @@ public final class Settings {
         defaults.set(Self.currentSchema, forKey: Key.schemaVersion)
     }
 
+    /// The finite number stored under `key`, or nil. `UserDefaults` itself reads
+    /// data and other text as 0 and a boolean as 0 or 1. Numeric text counts,
+    /// because `defaults write` stores text when no type is given.
+    private func storedNumber(forKey key: String) -> Double? {
+        let value: Double?
+        switch defaults.object(forKey: key) {
+        case let text as String: value = Double(text)
+        // NSNumber also bridges plist booleans.
+        case let number as NSNumber where CFGetTypeID(number) == CFNumberGetTypeID(): value = number.doubleValue
+        default: value = nil
+        }
+        return value.flatMap { $0.isFinite ? $0 : nil }
+    }
+
     // MARK: First run
 
     /// False on a new install until the first-launch welcome has been answered.
@@ -138,13 +152,9 @@ public final class Settings {
     }
 
     /// Persisted monitor level clamped to 0...1, or nil if the user never set
-    /// one or the stored value is not finite.
+    /// one or the stored value is not a finite number.
     public var level: Float? {
-        get {
-            guard defaults.object(forKey: Key.level) != nil else { return nil }
-            let stored = defaults.double(forKey: Key.level)
-            return stored.isFinite ? Float(min(max(stored, 0), 1)) : nil
-        }
+        get { storedNumber(forKey: Key.level).map { Float(min(max($0, 0), 1)) } }
         set { if let v = newValue { defaults.set(Double(v), forKey: Key.level) } }
     }
 
@@ -178,12 +188,24 @@ public final class Settings {
         set { defaults.set(newValue, forKey: Key.mixerEnabled) }
     }
 
+    /// One element of the saved mix. `channel` is nil when this version cannot
+    /// read it, for example a channel type saved by a newer version.
+    private struct SavedChannel: Decodable {
+        let channel: MixerEngine.Channel?
+
+        init(from decoder: Decoder) {
+            channel = try? MixerEngine.Channel(from: decoder)
+        }
+    }
+
+    /// The saved mix without the elements that cannot be read, or the default
+    /// channels when none can.
     public var mixerChannels: [MixerEngine.Channel] {
         get {
             guard let data = defaults.data(forKey: Key.mixerChannels),
-                  let channels = try? JSONDecoder().decode([MixerEngine.Channel].self, from: data)
+                  let saved = try? JSONDecoder().decode([SavedChannel].self, from: data)
             else { return MixerEngine.defaultChannels }
-            return MixerEngine.normalizedChannels(channels)
+            return MixerEngine.normalizedChannels(saved.compactMap(\.channel))
         }
         set {
             if let data = try? JSONEncoder().encode(MixerEngine.normalizedChannels(newValue)) {
@@ -204,9 +226,8 @@ public final class Settings {
                   let raw = UInt8(exactly: number), let effect = ChromaEffect(rawValue: raw)
             else { return nil }
             let color = defaults.string(forKey: Key.lightColor).flatMap(RGB.init(hex:))
-            let level = defaults.object(forKey: Key.lightLevel) == nil
-                ? 100 : defaults.integer(forKey: Key.lightLevel)
-            return LightingState(effect: effect, color: color, brightnessPercent: min(max(level, 0), 100))
+            let level = storedNumber(forKey: Key.lightLevel) ?? 100
+            return LightingState(effect: effect, color: color, brightnessPercent: Int(min(max(level, 0), 100)))
         }
         set {
             guard let state = newValue else {

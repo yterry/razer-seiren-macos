@@ -186,6 +186,90 @@ final class SettingsTests: XCTestCase {
         XCTAssertEqual(Settings(defaults).mixerChannels, MixerEngine.defaultChannels)
     }
 
+    private static let savedVoice = #"{"source":{"voice":{}},"name":"Voice","level":1,"muted":true}"#
+    private static let savedDesktop = #"{"source":{"desktop":{}},"name":"Desktop audio","level":0.4,"muted":true}"#
+    private static let savedApp =
+        #"{"source":{"app":{"bundleID":"com.example.music"}},"name":"Music","level":0.3,"muted":false}"#
+    /// A channel type that only a newer version knows.
+    private static let savedUnknown = #"{"source":{"browserTab":{"id":7}},"name":"Tab","level":0.9,"muted":false}"#
+
+    private static let readableChannels: [MixerEngine.Channel] = [
+        .init(source: .voice, name: "Voice", level: 1, muted: true),
+        .init(source: .desktop, name: "Desktop audio", level: 0.4, muted: true),
+        .init(source: .app(bundleID: "com.example.music"), name: "Music", level: 0.3),
+    ]
+
+    private static let mixWithAnUnknownChannel = "[\(savedVoice),\(savedUnknown),\(savedDesktop),\(savedApp)]"
+    private static let mixesWithAnElementThatIsNotAnObject = ["7", #""voice""#, "null"].map {
+        "[\(savedVoice),\($0),\(savedDesktop),\(savedApp)]"
+    }
+    private static let mixesWithNothingReadable = [
+        "not JSON", "", "{}", savedVoice, "null", "[]", "[\(savedUnknown)]", #"[7,"voice",null,{}]"#,
+    ]
+
+    func testOneUnreadableMixerChannelKeepsTheOthers() throws {
+        let defaults = try makeDefaults()
+        defaults.set(Data(Self.mixWithAnUnknownChannel.utf8), forKey: "mixer.channels")
+
+        XCTAssertEqual(Settings(defaults).mixerChannels, Self.readableChannels)
+    }
+
+    func testMixerElementThatIsNotAnObjectKeepsTheOthers() throws {
+        let defaults = try makeDefaults()
+
+        for saved in Self.mixesWithAnElementThatIsNotAnObject {
+            defaults.set(Data(saved.utf8), forKey: "mixer.channels")
+            XCTAssertEqual(Settings(defaults).mixerChannels, Self.readableChannels, saved)
+        }
+    }
+
+    func testMixerWithNothingReadableFallsBackToDefaultChannels() throws {
+        let defaults = try makeDefaults()
+        XCTAssertEqual(Settings(defaults).mixerChannels, MixerEngine.defaultChannels)
+
+        for saved in Self.mixesWithNothingReadable {
+            defaults.set(Data(saved.utf8), forKey: "mixer.channels")
+            XCTAssertEqual(Settings(defaults).mixerChannels, MixerEngine.defaultChannels, saved)
+        }
+    }
+
+    func testReadingMixerChannelsLeavesTheStoredBytesUnchanged() throws {
+        let defaults = try makeDefaults()
+        _ = Settings(defaults).mixerChannels
+        XCTAssertNil(defaults.object(forKey: "mixer.channels"))
+
+        let mixes = [Self.mixWithAnUnknownChannel] + Self.mixesWithAnElementThatIsNotAnObject
+            + Self.mixesWithNothingReadable
+        for saved in mixes {
+            defaults.set(Data(saved.utf8), forKey: "mixer.channels")
+            _ = Settings(defaults).mixerChannels
+            XCTAssertEqual(defaults.data(forKey: "mixer.channels"), Data(saved.utf8), saved)
+        }
+    }
+
+    func testMixerChannelsInTheReleasedFormatAreRestoredAndSavedBack() throws {
+        let defaults = try makeDefaults()
+        let released = #"[{"source":{"voice":{}},"name":"Voice","level":1,"muted":true},"#
+            + #"{"source":{"desktop":{}},"name":"Desktop audio","level":0.4,"muted":false},"#
+            + #"{"source":{"app":{"bundleID":"com.example.music"}},"name":"Music","level":0.3,"muted":false}]"#
+        let channels: [MixerEngine.Channel] = [
+            .init(source: .voice, name: "Voice", level: 1, muted: true),
+            .init(source: .desktop, name: "Desktop audio", level: 0.4),
+            .init(source: .app(bundleID: "com.example.music"), name: "Music", level: 0.3),
+        ]
+        defaults.set(Data(released.utf8), forKey: "mixer.channels")
+        XCTAssertEqual(Settings(defaults).mixerChannels, channels)
+
+        defaults.removeObject(forKey: "mixer.channels")
+        Settings(defaults).mixerChannels = channels
+
+        let saved = try XCTUnwrap(defaults.data(forKey: "mixer.channels"))
+        XCTAssertEqual(try JSONDecoder().decode([MixerEngine.Channel].self, from: saved), channels)
+        // The same fields and values as the released format, so an earlier version can read it too.
+        XCTAssertEqual(try JSONSerialization.jsonObject(with: saved) as? NSArray,
+                       try JSONSerialization.jsonObject(with: Data(released.utf8)) as? NSArray)
+    }
+
     func testAutoStandbyReadsStoredValue() throws {
         let defaults = try makeDefaults()
 
@@ -271,6 +355,20 @@ final class SettingsTests: XCTestCase {
         XCTAssertEqual(Settings(defaults).level, 1)
         defaults.set(-3.0, forKey: "monitorLevel")
         XCTAssertEqual(Settings(defaults).level, 0)
+    }
+
+    func testStoredLevelThatIsNotANumberReadsAsUnset() throws {
+        let defaults = try makeDefaults()
+
+        let notNumbers: [Any] = ["loud", "", "nan", Data([1, 2]), true, false]
+        for value in notNumbers {
+            defaults.set(value, forKey: "monitorLevel")
+            XCTAssertNil(Settings(defaults).level, String(describing: value))
+        }
+
+        // What `defaults write ... monitorLevel 0.5` stores.
+        defaults.set("0.5", forKey: "monitorLevel")
+        XCTAssertEqual(Settings(defaults).level, 0.5)
     }
 
     func testEQRoundTrips() throws {
@@ -359,6 +457,20 @@ final class SettingsTests: XCTestCase {
 
             Settings(defaults).lightingState = LightingState(effect: .spectrum, brightnessPercent: level)
             XCTAssertEqual(defaults.object(forKey: "lighting.brightness") as? Int, expected)
+        }
+    }
+
+    func testStoredBrightnessThatIsNotANumberReadsAsFull() throws {
+        let defaults = try makeDefaults()
+        defaults.set(Int(ChromaEffect.spectrum.rawValue), forKey: "lighting.effect")
+
+        let stored: [(Any, Int)] = [
+            ("bright", 100), ("", 100), ("nan", 100), (Data([1, 2]), 100), (true, 100), (false, 100),
+            ("40", 40), (40, 40), (250, 100), (-5, 0), // "40" is what `defaults write ... 40` stores.
+        ]
+        for (value, expected) in stored {
+            defaults.set(value, forKey: "lighting.brightness")
+            XCTAssertEqual(Settings(defaults).lightingState?.brightnessPercent, expected, String(describing: value))
         }
     }
 
