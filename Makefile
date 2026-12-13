@@ -12,6 +12,8 @@ test:
 	bash scripts/test-release-version.sh
 	bash scripts/test-verify-release.sh
 	bash scripts/test-update-tap.sh
+	bash scripts/test-check-driver-version.sh
+	bash scripts/check-driver-version.sh
 	bash scripts/test-driver.sh
 	swift test
 
