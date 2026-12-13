@@ -26,7 +26,7 @@ public final class Settings {
         static let lightLevel    = "lighting.brightness" // Int 0...100
         static let autoStandby   = "auto.standbyEnabled" // Bool, set with `defaults write`
         static let firstRunDone  = "firstRun.done"      // Bool
-        static let updateCheck   = "updates.checkEnabled" // Bool, set with `defaults write`
+        static let updateCheck   = "updates.checkEnabled" // Bool
         static let crashSeenAt   = "crashReport.seenAt" // Date
     }
 
@@ -146,10 +146,10 @@ public final class Settings {
 
     // MARK: Updates
 
-    /// Whether the app asks GitHub for the latest release. There is no menu
-    /// item; absence reads as on.
+    /// Whether the app asks GitHub for the latest release. Absence reads as on.
     public var updateCheckEnabled: Bool {
-        defaults.object(forKey: Key.updateCheck) == nil ? true : defaults.bool(forKey: Key.updateCheck)
+        get { defaults.object(forKey: Key.updateCheck) == nil ? true : defaults.bool(forKey: Key.updateCheck) }
+        set { defaults.set(newValue, forKey: Key.updateCheck) }
     }
 
     /// Persisted monitor level clamped to 0...1, or nil if the user never set

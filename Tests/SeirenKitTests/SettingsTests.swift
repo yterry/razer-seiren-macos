@@ -296,6 +296,19 @@ final class SettingsTests: XCTestCase {
         XCTAssertTrue(Settings(defaults).updateCheckEnabled)
     }
 
+    func testUpdateCheckRoundTrips() throws {
+        let defaults = try makeDefaults()
+        defaults.set(false, forKey: "updates.checkEnabled")
+        let settings = Settings(defaults)
+        XCTAssertFalse(settings.updateCheckEnabled)
+
+        for enabled in [true, false] {
+            settings.updateCheckEnabled = enabled
+            XCTAssertEqual(defaults.object(forKey: "updates.checkEnabled") as? Bool, enabled)
+            XCTAssertEqual(Settings(defaults).updateCheckEnabled, enabled)
+        }
+    }
+
     func testCrashReportSeenAtRoundTrips() throws {
         let defaults = try makeDefaults()
         let seen = Date(timeIntervalSince1970: 1_800_000_000)

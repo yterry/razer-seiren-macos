@@ -100,6 +100,9 @@
 /* Menu item; %@ is a version number */
 "menu.newRelease" = "Version %@ is available";
 
+/* Menu item with a checkmark */
+"menu.checkForUpdatesDaily" = "Check for updates daily";
+
 /* Menu item */
 "menu.copyDiagnostics" = "Copy Diagnostics";
 
