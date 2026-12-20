@@ -1,6 +1,7 @@
 # Seiren for macOS
 
 [![CI](https://github.com/yterry/razer-seiren-macos/actions/workflows/ci.yml/badge.svg)](https://github.com/yterry/razer-seiren-macos/actions/workflows/ci.yml)
+[![Latest release](https://img.shields.io/github/v/release/yterry/razer-seiren-macos)](https://github.com/yterry/razer-seiren-macos/releases/latest)
 
 **The macOS companion app for Razer Seiren microphones.** A tiny menu-bar app that
 gives a Seiren the full experience it has on Windows but never gets on a Mac —
@@ -20,6 +21,8 @@ Chroma lighting**.
 
 Flip a switch in the menu bar — no Synapse, no Windows, no kext. One admin prompt
 installs the Seiren FX audio device; everything else is one click.
+
+**Get it:** [install with Homebrew](#install), or download the app from the [latest release](https://github.com/yterry/razer-seiren-macos/releases/latest).
 
 *Independent, open-source software for Razer Seiren microphones. Not affiliated
 with, authorized, or endorsed by Razer Inc. "Razer" and "Seiren" are trademarks of
