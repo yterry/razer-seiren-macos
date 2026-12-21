@@ -65,6 +65,8 @@ final class SeirenKitTests: XCTestCase {
             .filter { $0.pathExtension == "json" }
             .sorted { $0.lastPathComponent < $1.lastPathComponent }
         XCTAssertFalse(files.isEmpty)
+        let regenerate = "run: bash scripts/generate-device-registry.sh"
+        XCTAssertEqual(DeviceRegistry.builtinFiles.map(\.name), files.map(\.lastPathComponent), regenerate)
         var models: [DeviceModel] = []
         for file in files {
             do {
@@ -73,8 +75,16 @@ final class SeirenKitTests: XCTestCase {
                 XCTFail("devices/\(file.lastPathComponent) does not decode: \(error)")
             }
         }
-        XCTAssertEqual(DeviceRegistry.builtins, models,
-                       "run: bash scripts/generate-device-registry.sh")
+        var generated: [DeviceModel] = []
+        for (name, text) in DeviceRegistry.builtinFiles {
+            do {
+                generated.append(try DeviceRegistry.decodeModel(from: Data(text.utf8)))
+            } catch {
+                XCTFail("the generated text of devices/\(name) does not decode: \(error)")
+            }
+        }
+        XCTAssertEqual(DeviceRegistry.builtins, generated)
+        XCTAssertEqual(generated, models, regenerate)
         XCTAssertEqual(Set(models.map(\.pid)).count, models.count, "two devices/*.json files share a pid")
         XCTAssertEqual(Set(models.map(\.name)).count, models.count, "two devices/*.json files share a name")
     }
