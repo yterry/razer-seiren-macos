@@ -7,7 +7,7 @@
 >
 > - **Signed releases.** Releases are signed with a Developer ID and notarized by Apple, starting with v1.1.0.
 > - **EQ and noise suppression reach other apps through Seiren FX**, the bundled virtual audio device.
->   Studio Denoise runs only on what apps record from Seiren FX; the headphone monitor gets the gate and EQ without it, so it stays low-latency.
+>   Studio Denoise runs only on what apps record from Seiren FX; the headphone monitor gets the EQ without it, so it stays low-latency.
 >   This plan runs Studio in the one chain that both hear.
 > - **Lighting shipped** for the V3 Pro's Chroma ring ([`PROTOCOL.md` §5](PROTOCOL.md#5-lighting-razer-device25-chroma---confirmed-from-synapses-own-code)).
 > - **Planned and never created:** `Sources/SeirenKit/StudioNS.swift` and the function-pointer table of §3.4 (`seiren_studio_vtable`, `seiren_dsp_install_studio`).

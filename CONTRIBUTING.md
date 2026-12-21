@@ -32,11 +32,11 @@ So the most useful thing you can do is **tell us your model works** (or doesn't)
    swift run seiren-probe monitor swmon 0.9   # software monitor: speak, hear yourself, Return to stop
    swift run seiren-probe route           # jack-less mic: run the real engine 5 s via Seiren FX
    ```
-   `swmon` runs the *exact* IOProc the app uses. If you hear yourself, the app
-   will work for your device. For a mic with no headphone jack, `route`
-   (with Seiren FX installed) prints whether the route came up, the buffer
-   layout the aggregate produced, and the mic's peak level - that output is
-   what to paste in an issue.
+   `swmon` runs the diagnostic tool's own copy of the app's direct monitor. If
+   you hear yourself, the app will work for your device. For a mic with no
+   headphone jack, `route` (with Seiren FX installed) prints whether the route
+   came up, the buffer layout the aggregate produced, and the mic's peak level -
+   that output is what to paste in an issue.
 2. **Open a [device report](https://github.com/yterry/razer-seiren-macos/issues/new?template=device-report.yml)**.
    The form lists what to include, such as the text from **Copy Diagnostics** in
    the Seiren menu. If you built from source, add the `seiren-probe` output
@@ -108,6 +108,7 @@ The app logs route, standby, device and power events to the unified log; watch t
 The app opens the Seiren as a **full-duplex Core Audio device** and installs **one `AudioDeviceIOProc`**.
 On every audio cycle that callback copies the mic input (channel 0) into every headphone output channel, scaled by your level (`0…1`).
 That's the whole monitoring path - input to output, in-process, on the real-time audio thread.
+With Seiren FX installed, the same copy runs in `routeIOProc` on a private aggregate of the microphone and Seiren FX, after the gate and the EQ.
 
 - **Auto start/stop.**
   The engine listens on `kAudioHardwarePropertyDevices`.
@@ -131,7 +132,7 @@ engine.level = 0.8       // 0...1, applied live
 engine.setMode(.off)     // stop monitoring
 ```
 
-> The reference IOProc is already in the repo - see `swMonProc` / `softwareMonitor()` in [`Sources/seiren-probe/main.swift`](Sources/seiren-probe/main.swift), which you can run today (`swift run seiren-probe monitor swmon 0.9`) to hear the exact path the app uses.
+> The reference IOProc is already in the repo - see `swMonProc` / `softwareMonitor()` in [`Sources/seiren-probe/main.swift`](Sources/seiren-probe/main.swift), which you can run today (`swift run seiren-probe monitor swmon 0.9`) to hear the diagnostic tool's own copy of the app's direct monitor.
 
 ### The latency trade-off, honestly
 
@@ -140,8 +141,8 @@ engine.setMode(.off)     // stop monitoring
 > The EQ/denoise add nothing to this direct-monitor path (Studio denoise applies only to the broadcast).
 > It is not a sample-accurate DAW monitor.
 
-Monitoring delay ≈ one audio I/O buffer.
-At a typical 256-frame buffer / 48 kHz that's ~5 ms each way; you can lower it with `kAudioDevicePropertyBufferFrameSize` at the cost of CPU and stability.
+The monitoring delay depends on the audio I/O buffer.
+The engine asks for a 128-frame buffer, about 2.7 ms at 48 kHz, and for 512 frames, about 10.7 ms, while the microphone is also the Mac's default output.
 For *hearing your own voice* this is fine - it's well under the threshold where you'd notice an echo.
 It is **not** a zero-latency hardware path (which, again, macOS won't give us here), so it isn't the right tool for sample-accurate latency-free DAW monitoring.
 
@@ -199,9 +200,10 @@ devices/             one JSON file per built-in model; scripts/generate-device-r
                      turns them into Sources/SeirenKit/DeviceRegistry+Builtins.swift
 Resources/           the app icon and en.lproj (Localizable.strings, InfoPlist.strings),
                      which scripts/package.sh puts into Seiren.app
-scripts/             build, install and test the Seiren FX driver; package, notarize, verify and
-                     checksum releases; write release notes; generate the built-in device list;
-                     the tests `make test` runs for them
+scripts/             build, install and test the Seiren FX driver and check its version; package,
+                     notarize, verify and checksum releases; check release tags, write release
+                     notes and bump the Homebrew tap; generate the built-in device list and the
+                     app icon; the tests `make test` runs for them
 packaging/           a pointer to the Homebrew tap, which holds the cask
 ```
 
@@ -290,7 +292,7 @@ Small, well-scoped PRs review fastest. Thank you.
 ## Releasing
 
 Pushing a `vX.Y.Z` tag runs `.github/workflows/release.yml`.
-It runs `make test`, builds the universal app with `scripts/package.sh`, signs and notarizes it with `scripts/notarize.sh`, checks the zip with `scripts/verify-release.sh`, publishes the GitHub release, and opens and merges a pull request in `yterry/homebrew-tap` that bumps the cask.
+It runs `make test`, builds the universal app with `scripts/package.sh`, signs it in `scripts/package.sh` and `scripts/build-driver.sh`, notarizes it with `scripts/notarize.sh`, checks the zip with `scripts/verify-release.sh`, publishes the GitHub release, and opens and merges a pull request in `yterry/homebrew-tap` that bumps the cask.
 The steps below are the ones a person does around that workflow.
 In the commands, `X.Y.Z` is the new version and `P.Q.R` is the previous release.
 
@@ -418,10 +420,10 @@ Once the cause is fixed, rerun the workflow with `gh run rerun <run-id>`.
 
 ### Rolling back the driver
 
-A driver rollback through the app is not possible today.
-The app offers to install its bundled Seiren FX only when the bundled version is higher than the installed one (`DriverInstaller.updateAvailable` in `Sources/seiren-mac/DriverInstaller.swift`).
-Going back to an older `Seiren.app` therefore leaves a newer, bad driver in place.
-Users who installed a bad driver get the older one back only from a source checkout:
+The app offers its bundled Seiren FX as an update only when the bundled version is higher than the installed one, or when the installed version cannot be read (`DriverInstaller.offersUpdate` in `Sources/seiren-mac/DriverInstaller.swift`).
+Going back to an older `Seiren.app` alone therefore leaves a newer, bad driver in place.
+To go back through the app, choose **Voice ▸ Uninstall Seiren FX…** in the newer app first (releases after 1.5.0 have this item), then open the older `Seiren.app` and choose **Install Seiren FX…**, which a packaged app offers whenever no Seiren FX is installed.
+From a source checkout:
 
 ```sh
 git checkout vP.Q.R
