@@ -10,9 +10,11 @@ trap 'rm -rf "${fixture:?}"' EXIT
 repo="$fixture/repo"
 app="$repo/dist/Seiren.app"
 package_tmp="$fixture/tmp dir"
-mkdir -p "$fixture/bin" "$package_tmp" "$repo"/{scripts,Sources/seiren-mac}
+mkdir -p "$fixture/bin" "$package_tmp" "$repo"/{scripts,Sources/{seiren-mac,RNNoise}}
 cp "$scripts_dir"/{package,write-checksum}.sh "$repo/scripts/"
 cp "$source_repo"/Sources/seiren-mac/{Info.plist,Seiren.entitlements} "$repo/Sources/seiren-mac/"
+cp "$source_repo"/{LICENSE,NOTICE} "$repo/"
+cp "$source_repo/Sources/RNNoise/COPYING" "$repo/Sources/RNNoise/"
 cp -R "$source_repo/Resources" "$repo/Resources"
 
 # Every fake appends "== <tool>" and then its arguments, one per line, to $TRACE.
@@ -163,6 +165,13 @@ for file in en.lproj/Localizable.strings en.lproj/InfoPlist.strings AppIcon.icns
     SeirenFX.driver/Contents/MacOS/SeirenFX; do
   [[ -f "$app/Contents/Resources/$file" ]] || fail "Contents/Resources/$file is missing"
 done
+expect_license() {
+  cmp "$source_repo/$1" "$app/Contents/Resources/Licenses/$2" \
+    || fail "Contents/Resources/Licenses/$2 is missing or differs from $1"
+}
+expect_license LICENSE LICENSE
+expect_license NOTICE NOTICE
+expect_license Sources/RNNoise/COPYING RNNoise-COPYING
 
 run_package failure ARCHS="arm64 x86_64" LIPO_ARCHS=arm64
 grep -Fq 'has no x86_64 slice' "$fixture/output" || fail "The missing x86_64 slice was not reported"

@@ -47,6 +47,10 @@ for STRINGS in Localizable.strings InfoPlist.strings; do
   [[ -f "${APP}/Contents/Resources/en.lproj/${STRINGS}" ]] \
     || fail "en.lproj/${STRINGS} is missing from the app"
 done
+for LICENSE_FILE in LICENSE NOTICE RNNoise-COPYING; do
+  [[ -s "${APP}/Contents/Resources/Licenses/${LICENSE_FILE}" ]] \
+    || fail "Licenses/${LICENSE_FILE} is missing from the app"
+done
 APP_VERSION="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "${APP}/Contents/Info.plist" 2> /dev/null)" \
   || fail "Info.plist has no CFBundleShortVersionString"
 [[ "${APP_VERSION}" == "${VERSION}" ]] || fail "expected version ${VERSION}, found ${APP_VERSION}"

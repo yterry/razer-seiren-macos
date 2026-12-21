@@ -57,6 +57,12 @@ cp "${PLIST_SRC}" "${CONTENTS}/Info.plist"
 # Localized strings: the menu's text and the permission prompts.
 cp -R Resources/*.lproj "${CONTENTS}/Resources/"
 
+# RNNoise's licence asks binary distributions to include its notice.
+LICENSES="${CONTENTS}/Resources/Licenses"
+mkdir -p "${LICENSES}"
+cp LICENSE NOTICE "${LICENSES}/"
+cp Sources/RNNoise/COPYING "${LICENSES}/RNNoise-COPYING"
+
 # Icon (optional): build AppIcon.icns from Resources/AppIcon.png if present.
 if [[ -f Resources/AppIcon.png ]]; then
   echo "==> building AppIcon.icns"
