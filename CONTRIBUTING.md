@@ -51,13 +51,26 @@ Three realistic cases, all small:
   string. Propose the device name in an issue and we'll add it.
 - **No headphone jack** (input-only). Already handled - the engine detects it.
   What helps is a `seiren-probe route` printout confirming it on your model, and
-  a `devices/<model>.json` entry (name, PID) so the registry knows the model.
+  a `devices/<model>.json` file (`name`, `pid` and `hidUsagePage`) plus the
+  regenerated Swift list so the registry knows the model - see
+  [below](#what-devicesjson-is-and-isnt-for).
 - **Channel layout is unusual** (mic isn't input channel 0, or output isn't where
   you expect). The reference IOProc fans **input channel 0 → all output channels**;
   if a device differs, the probe dump tells us, and the fix is a small,
   data-driven tweak to channel selection — not a new transport.
 
 ### What `devices/*.json` is (and isn't) for
+
+Each file in `devices/` describes one built-in model, and it is the only place that model is written down.
+The app does not read the files at run time: `scripts/generate-device-registry.sh` copies their text into `Sources/SeirenKit/DeviceRegistry+Builtins.swift`, which `DeviceRegistry.builtins` decodes.
+To add a model:
+
+1. Add `devices/<model>.json` with `name`, `pid` and `hidUsagePage` (JSON numbers are decimal, so `0x056A` is `1386`), ending with a newline.
+2. Run `bash scripts/generate-device-registry.sh`.
+3. Commit both the JSON file and the regenerated Swift file.
+
+`swift test` fails when a file does not decode, when two files share a `pid` or a `name`, or when the Swift file no longer matches the files.
+`bash scripts/test-device-registry.sh`, part of `make test`, fails when the Swift file is not exactly what the script would write.
 
 The `devices/` JSON files and the `DeviceRegistry` are about the **HID** side:
 the vendor control channel (lighting today, EQ/DSP commands if ever captured)
@@ -182,7 +195,8 @@ docs/
   PROTOCOL.md           device topology, the HID protocol notes and the lighting protocol
   CREATOR_DESIGN.md     the original design for the creator features (historical; see its status note)
   RNNOISE_PLAN.md       the plan behind Studio Denoise (historical; see its status note)
-devices/             example/contributed device metadata (data, not code)
+devices/             one JSON file per built-in model; scripts/generate-device-registry.sh
+                     turns them into Sources/SeirenKit/DeviceRegistry+Builtins.swift
 Resources/           the app icon and en.lproj (Localizable.strings, InfoPlist.strings),
                      which scripts/package.sh puts into Seiren.app
 scripts/             build, install and test the Seiren FX driver; package, notarize, verify and
