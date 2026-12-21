@@ -60,7 +60,10 @@ cp -R Resources/*.lproj "${CONTENTS}/Resources/"
 # Icon (optional): build AppIcon.icns from Resources/AppIcon.png if present.
 if [[ -f Resources/AppIcon.png ]]; then
   echo "==> building AppIcon.icns"
-  ICONSET="$(mktemp -d)/AppIcon.iconset"; mkdir -p "${ICONSET}"
+  # mktemp -d ignores TMPDIR on macOS unless it is given a template.
+  ICONSET_DIR="$(mktemp -d "${TMPDIR:-/tmp}/seiren-iconset.XXXXXX")"
+  trap 'rm -rf "${ICONSET_DIR:?}"' EXIT
+  ICONSET="${ICONSET_DIR}/AppIcon.iconset"; mkdir -p "${ICONSET}"
   for s in 16 32 128 256 512; do
     sips -z $s $s Resources/AppIcon.png --out "${ICONSET}/icon_${s}x${s}.png" >/dev/null
     sips -z $((s*2)) $((s*2)) Resources/AppIcon.png --out "${ICONSET}/icon_${s}x${s}@2x.png" >/dev/null
