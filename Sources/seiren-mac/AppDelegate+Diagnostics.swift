@@ -11,22 +11,23 @@ extension AppDelegate {
     }
 
     private func diagnosticsSnapshot() -> DiagnosticsSnapshot {
+        let host = hostFacts()
         let needsReinstall = engine.fxNeedsReinstall
         let versions = DiagnosticsSnapshot.Versions(
-            app: Self.appVersion,
+            app: host.appVersion,
             macOS: ProcessInfo.processInfo.operatingSystemVersionString,
             architecture: Self.machineArchitecture,
-            installedFX: Self.installedFXVersion,
-            bundledFX: DriverInstaller.bundledVersion,
+            installedFX: host.installedDriverDescription,
+            bundledFX: host.bundledDriverVersion,
             reinstallOffered: needsReinstall,
-            updateOffered: DriverInstaller.isBundled && offeredDriverAction == .update)
+            updateOffered: host.isDriverBundled && offeredDriverAction == .update)
         let saved = DiagnosticsSnapshot.SavedSettings(
             mode: settings.mode, eqEnabled: settings.eqEnabled, eqPreset: settings.eqPreset,
             noiseSuppression: settings.noiseSuppression, studioAvailable: engine.studioAvailable,
             monitorLevel: engine.level, autoStandbyEnabled: settings.autoStandbyEnabled,
             updateCheckEnabled: settings.updateCheckEnabled,
             launchAtLogin: Self.launchAtLoginDescription(
-                status: launchAtLoginStatus(), isAppBundle: Bundle.main.bundleURL.pathExtension == "app"))
+                status: launchAtLoginStatus(), isAppBundle: host.isAppBundle))
         let engineState = DiagnosticsSnapshot.Engine(
             mode: engine.mode, state: engine.state, inputPreference: engine.inputPreference,
             activeSource: engine.activeSource, routesThroughFX: engine.isRoutingThroughFX,
@@ -59,15 +60,6 @@ extension AppDelegate {
                                    lighting: lightingState, microphoneAccess: microphone,
                                    inputMonitoringAccess: inputMonitoring,
                                    history: EventLog.shared.recent.map(\.description))
-    }
-
-    static var appVersion: String {
-        Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "unknown"
-    }
-
-    /// The installed driver's version; nil when it is not installed.
-    static var installedFXVersion: String? {
-        DriverInstaller.installedVersion ?? (DriverInstaller.isInstalled ? "unknown version" : nil)
     }
 
     /// The slice that is running, and whether an Intel slice runs under Rosetta.

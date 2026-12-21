@@ -181,7 +181,8 @@ Sources/
                      Stream Mixer ▸, Lighting ▸, Launch at Login
                      AppDelegate+{Voice,Mixer,Lighting,Driver,LaunchAtLogin,Diagnostics,FirstLaunch}.swift, MixerChannelView.swift, PercentSlider.swift
                      LevelMeterView.swift (the Seiren FX level bar under the status line)
-                     DriverInstaller.swift (Seiren FX install), Strings.swift (the app's menu and dialog
+                     DriverInstaller.swift (Seiren FX install), HostFacts.swift (the app and driver versions
+                     the menu shows, passed in so tests can fix them), Strings.swift (the app's menu and dialog
                      text, mirrored in Resources/en.lproj/Localizable.strings)
   seiren-probe/      Core Audio and HID diagnostic + the reference swmon IOProc; read-only with no
                      arguments, but `monitor on|off|hold` change the mic's hardware play-through,

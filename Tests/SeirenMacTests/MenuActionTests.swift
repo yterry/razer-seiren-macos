@@ -72,7 +72,8 @@ final class MenuActionTests: XCTestCase {
         let engine = MonitorEngine(microphoneAccess: { .granted }, hardware: audio, clock: clock)
         let mixer = MixerEngine(hardware: FakeMixerHardware(devices: [], clock: clock), clock: clock)
         let app = AppDelegate(engine: engine, mixer: mixer, settings: Settings(defaults),
-                              requestMicrophoneAccess: { $0() }, launchAtLoginStatus: { .notRegistered })
+                              requestMicrophoneAccess: { $0() }, launchAtLoginStatus: { .notRegistered },
+                              hostFacts: { .fixed(installed: "3.0.0") })
         let level = engine.level
         addTeardownBlock { @MainActor in
             // The volume, the EQ and the gate live in process-wide state.

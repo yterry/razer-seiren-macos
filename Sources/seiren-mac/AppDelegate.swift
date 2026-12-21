@@ -35,6 +35,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, MonitorEngineDelegate,
     let settings: Settings
     private let requestMicrophoneAccess: @MainActor (@escaping @MainActor () -> Void) -> Void
     let launchAtLoginStatus: @MainActor () -> SMAppService.Status
+    let hostFacts: @MainActor () -> HostFacts
     private let updateChecker: UpdateChecker
     var levelSlider: NSSlider?
     var mixerMenu: NSMenu?
@@ -63,18 +64,21 @@ final class AppDelegate: NSObject, NSApplicationDelegate, MonitorEngineDelegate,
     // MARK: - Lifecycle
 
     /// Tests pass engines on fake hardware, their own settings, a
-    /// permission request that never reaches macOS, a fixed login item status
-    /// and, to test the update check, a checker with a fake request.
+    /// permission request that never reaches macOS, a fixed login item status,
+    /// fixed host facts and, to test the update check, a checker with a fake
+    /// request.
     init(engine: MonitorEngine, mixer: MixerEngine, settings: Settings,
          requestMicrophoneAccess: @escaping @MainActor (@escaping @MainActor () -> Void) -> Void,
          launchAtLoginStatus: @escaping @MainActor () -> SMAppService.Status,
+         hostFacts: @escaping @MainActor () -> HostFacts,
          updateChecker: UpdateChecker? = nil) {
         self.engine = engine
         self.mixer = mixer
         self.settings = settings
         self.requestMicrophoneAccess = requestMicrophoneAccess
         self.launchAtLoginStatus = launchAtLoginStatus
-        self.updateChecker = updateChecker ?? UpdateChecker(settings: settings, runningVersion: Self.appVersion)
+        self.hostFacts = hostFacts
+        self.updateChecker = updateChecker ?? UpdateChecker(settings: settings, runningVersion: hostFacts().appVersion)
         super.init()
     }
 
@@ -91,7 +95,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, MonitorEngineDelegate,
             })
         self.init(engine: engine, mixer: MixerEngine(), settings: Settings(),
                   requestMicrophoneAccess: { AppDelegate.requestMicrophoneAccessThen($0) },
-                  launchAtLoginStatus: { SMAppService.mainApp.status })
+                  launchAtLoginStatus: { SMAppService.mainApp.status },
+                  hostFacts: { HostFacts.current() })
     }
 
     func applicationDidFinishLaunching(_ notification: Notification) {
@@ -375,15 +380,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate, MonitorEngineDelegate,
 
         // 6. Launch at login (SMAppService, macOS 13+). The status is read on
         //    every menu open, so a change made in System Settings shows up.
+        let host = hostFacts()
         let login = Self.launchAtLoginItem(Self.launchAtLoginState(
-            status: launchAtLoginStatus(), isAppBundle: Bundle.main.bundleURL.pathExtension == "app"))
+            status: launchAtLoginStatus(), isAppBundle: host.isAppBundle))
         login.target = self
         menu.addItem(login)
 
         menu.addItem(.separator())
 
         // 7. Versions, the update check, and a bug report that needs no Swift toolchain.
-        menu.addItem(disabledItem(Strings.versionLine(app: Self.appVersion, installedFX: Self.installedFXVersion)))
+        menu.addItem(disabledItem(Strings.versionLine(app: host.appVersion, installedFX: host.installedDriverDescription)))
         if let release = updateChecker.available {
             menu.addItem(Self.newReleaseItem(release, target: self))
         }
