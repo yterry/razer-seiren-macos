@@ -55,23 +55,38 @@ final class SeirenKitTests: XCTestCase {
         XCTAssertEqual(try JSONDecoder().decode(DeviceModel.self, from: data), original)
     }
 
-    func testRepoDeviceFilesMatchBuiltins() throws {
-        // devices/*.json is the contributor-facing copy of the registry; keep
-        // the two from drifting on identity and capabilities.
+    func testBuiltinsAreTheRepoDeviceFiles() throws {
+        // devices/*.json is the one source of the built-in models; the Swift
+        // list is generated from it by scripts/generate-device-registry.sh.
         let root = URL(fileURLWithPath: #filePath)
             .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
         let dir = root.appendingPathComponent("devices")
         let files = try FileManager.default.contentsOfDirectory(at: dir, includingPropertiesForKeys: nil)
             .filter { $0.pathExtension == "json" }
+            .sorted { $0.lastPathComponent < $1.lastPathComponent }
         XCTAssertFalse(files.isEmpty)
+        let regenerate = "run: bash scripts/generate-device-registry.sh"
+        XCTAssertEqual(DeviceRegistry.builtinFiles.map(\.name), files.map(\.lastPathComponent), regenerate)
+        var models: [DeviceModel] = []
         for file in files {
-            let model = try JSONDecoder().decode(DeviceModel.self, from: Data(contentsOf: file))
-            let builtin = DeviceRegistry.builtins.first { $0.pid == model.pid }
-            XCTAssertNotNil(builtin, "\(file.lastPathComponent) has no built-in counterpart")
-            XCTAssertEqual(model.name, builtin?.name, file.lastPathComponent)
-            XCTAssertEqual(model.hidUsagePage, builtin?.hidUsagePage, file.lastPathComponent)
-            XCTAssertEqual(model.chromaLighting, builtin?.chromaLighting, file.lastPathComponent)
+            do {
+                models.append(try DeviceRegistry.decodeModel(from: Data(contentsOf: file)))
+            } catch {
+                XCTFail("devices/\(file.lastPathComponent) does not decode: \(error)")
+            }
         }
+        var generated: [DeviceModel] = []
+        for (name, text) in DeviceRegistry.builtinFiles {
+            do {
+                generated.append(try DeviceRegistry.decodeModel(from: Data(text.utf8)))
+            } catch {
+                XCTFail("the generated text of devices/\(name) does not decode: \(error)")
+            }
+        }
+        XCTAssertEqual(DeviceRegistry.builtins, generated)
+        XCTAssertEqual(generated, models, regenerate)
+        XCTAssertEqual(Set(models.map(\.pid)).count, models.count, "two devices/*.json files share a pid")
+        XCTAssertEqual(Set(models.map(\.name)).count, models.count, "two devices/*.json files share a name")
     }
 
     func testHexParseSpaced() {

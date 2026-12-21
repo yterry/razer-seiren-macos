@@ -16,6 +16,7 @@ test:
 	bash scripts/check-driver-version.sh
 	bash scripts/test-driver-scripts.sh
 	bash scripts/test-driver.sh
+	bash scripts/test-device-registry.sh
 	swift test
 
 ## app: assemble dist/Seiren.app (+ zip + sha256). Ad-hoc signed unless SIGN_ID set.

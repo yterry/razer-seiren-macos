@@ -6,40 +6,13 @@ import Foundation
 /// data. Audio features (monitoring, EQ, noise suppression, Seiren FX) need no
 /// entry at all: `MonitorEngine` finds any Seiren by its Core Audio name.
 public enum DeviceRegistry {
-    /// Built-in models. Command tables are empty until captured.
-    public static let builtins: [DeviceModel] = [
-        DeviceModel(
-            name: "Razer Seiren V3 Pro",
-            pid: 0x058E,
-            hidUsagePage: 0xFF53,
-            chromaLighting: true,
-            commands: CommandTable(),
-            notes: """
-            HID interface 3, vendor usage page 0xFF53 (Razer audio), report 0x07, \
-            Feature, 64 data bytes - the channel the 12-LED Chroma ring is driven \
-            over (docs/PROTOCOL.md §5). Monitor command bytes not captured: sidetone \
-            turned out to be USB-Audio-Class, so the app monitors in software.
-            """
-        ),
-        DeviceModel(
-            name: "Razer Seiren V3 Mini",
-            pid: 0x056A,
-            hidUsagePage: 0xFF07,
-            chromaLighting: false,
-            commands: CommandTable(),
-            notes: """
-            Input-only USB mic: mono, 8-96 kHz, 16/24-bit, and no headphone jack, \
-            so there is no monitor - it works through Seiren FX. HID interface 2 \
-            declares a Razer control report (0x07 Feature, 63 bytes, vendor page \
-            0xFF07) plus report 0x05, the same shape as the V3 Pro's channel, but \
-            it has never been exercised and the mic has only a red/green mute LED, \
-            so nothing is sent to it (docs/PROTOCOL.md §1.1).
-            """
-        ),
-        // Community-captured models go here, or drop a JSON file in the
-        // app-support devices directory (see `devicesDirectory()`):
-        //   DeviceModel(name: "Razer Seiren V3 Chroma", pid: 0x056F, ...)
-    ]
+    /// Built-in models, one per `devices/*.json` file. The texts come from
+    /// `DeviceRegistry+Builtins.swift`, which `scripts/generate-device-registry.sh`
+    /// writes; a text that does not decode is skipped (a test keeps such a
+    /// file off `main`). Command tables are empty until captured.
+    public static let builtins: [DeviceModel] = builtinFiles.compactMap {
+        try? decodeModel(from: Data($0.text.utf8))
+    }
 
     /// All known models: built-ins plus any user JSON overrides found in
     /// `~/Library/Application Support/seiren-mac/devices/*.json`. A user file
@@ -62,14 +35,18 @@ public enum DeviceRegistry {
             at: devicesDirectory(), includingPropertiesForKeys: nil
         ) else { return [] }
 
-        let decoder = JSONDecoder()
         var models: [DeviceModel] = []
         for file in files where file.pathExtension.lowercased() == "json" {
             guard let data = try? Data(contentsOf: file),
-                  let model = try? decoder.decode(DeviceModel.self, from: data)
+                  let model = try? decodeModel(from: data)
             else { continue }
             models.append(model)
         }
         return models
+    }
+
+    /// Decodes one device JSON file: a built-in text or a user override.
+    static func decodeModel(from data: Data) throws -> DeviceModel {
+        try JSONDecoder().decode(DeviceModel.self, from: data)
     }
 }
