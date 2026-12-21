@@ -165,10 +165,11 @@ void seiren_dsp_set_studio(int enabled);
 /// Apply Studio NS in place to a mono buffer. REAL-TIME SAFE; a no-op when
 /// disabled. `rateIs96k` != 0 runs the 2:1 resampler (the buffer is 96 kHz);
 /// 0 means the buffer is already 48 kHz. Maintains an internal 480-sample
-/// frame bridge (latency ≈ one frame + accumulation), cleared by reset and by
-/// this function when it picks up a newly enabled state. A buffer of any
-/// length is denoised: it passes through the bridge at most one frame (10 ms)
-/// at a time.
+/// frame bridge, restarted by reset and by this function when it picks up a
+/// newly enabled state. From there the output is one stream whatever the
+/// buffer lengths are, odd lengths at 96 kHz included: 960 zeros at 48 kHz
+/// (1920 at 96 kHz), which stand for the RNNoise frame the bridge drops and
+/// one frame (10 ms) of delay, then the denoised signal with nothing inserted.
 void seiren_dsp_studio_process(float *mono, int frames, int rateIs96k);
 
 // MARK: - Stream mixer

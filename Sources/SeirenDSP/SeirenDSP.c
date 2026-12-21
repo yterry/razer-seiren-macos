@@ -279,6 +279,29 @@ static float g_out_ring[STUDIO_RING]; static int g_out_count = 0;  // processed-
 static float g_st_tmp48[STUDIO_RING];                              // scratch (decimated in / drained out)
 static float g_st_in[STUDIO_FRAME], g_st_out[STUDIO_FRAME];        // one RNNoise frame, scaled
 static int   g_studio_primed = 0;     // drop RNNoise's first (warmup) output frame
+// At 96 kHz two samples make one 48 kHz sample. After an odd number of them
+// one input sample waits here for its pair, and one output sample for the
+// next callback.
+static float g_ds_hold; static int g_ds_held = 0;
+static float g_us_hold; static int g_us_held = 0;
+
+// Zeros queued ahead of the denoised signal when the bridge starts: one frame
+// for the warmup frame that is dropped and one frame of delay. With these in
+// front, a callback of any size finds its samples in the output queue.
+#define STUDIO_LEAD_IN (2 * STUDIO_FRAME)
+
+// Empties the frame bridge and the resampler history and queues the lead-in.
+static void studio_bridge_restart(void)
+{
+    memset(g_ds_z, 0, sizeof(g_ds_z));
+    memset(g_us_z, 0, sizeof(g_us_z));
+    memset(g_out_ring, 0, STUDIO_LEAD_IN * sizeof(float));
+    g_in_count = 0;
+    g_out_count = STUDIO_LEAD_IN;
+    g_studio_primed = 0;
+    g_ds_held = 0;
+    g_us_held = 0;
+}
 
 // DenoiseState handoff (same as the EQ coeffs). No current state ⇒ passthrough.
 static rt_handoff g_studio;
@@ -420,11 +443,7 @@ void seiren_dsp_reset(void)
     memset(g_gate_gain, 0, sizeof(g_gate_gain));
     memset(g_gate_hold, 0, sizeof(g_gate_hold));
     // Studio bridge + resampler delay lines (not the RNNoise state itself).
-    memset(g_ds_z, 0, sizeof(g_ds_z));
-    memset(g_us_z, 0, sizeof(g_us_z));
-    g_in_count = 0;
-    g_out_count = 0;
-    g_studio_primed = 0;
+    studio_bridge_restart();
 }
 
 // --- 2:1 half-band resamplers (mono, RT-safe; delay lines cleared by reset) --
@@ -478,21 +497,52 @@ void seiren_dsp_set_studio(int enabled)
     handoff_publish(&g_studio, publish, studio_destroy);
 }
 
+// 96 kHz in: decimates x[0..frames) to out48 in pairs, the sample held from
+// the previous call first, and holds the last sample when it has no pair yet.
+// Returns the number of 48 kHz samples written.
+static int studio_decimate(const float *x, int frames, float *out48)
+{
+    int taken = 0, n48 = 0;
+    if (g_ds_held) {
+        const float pair[2] = { g_ds_hold, x[0] };
+        seiren_dsp_downsample2(pair, out48, 1);
+        g_ds_held = 0;
+        taken = 1;
+        n48 = 1;
+    }
+    const int pairs = (frames - taken) / 2;
+    seiren_dsp_downsample2(x + taken, out48 + n48, pairs);
+    taken += 2 * pairs;
+    if (taken < frames) { g_ds_hold = x[taken]; g_ds_held = 1; }
+    return n48 + pairs;
+}
+
+// 96 kHz out: writes x[0..frames), the sample held from the previous call
+// first and then in48 interpolated, and holds the second sample of the last
+// pair when the buffer ends in the middle of it.
+static void studio_interpolate(const float *in48, float *x, int frames)
+{
+    int written = 0;
+    if (g_us_held) { x[written++] = g_us_hold; g_us_held = 0; }
+    const int pairs = (frames - written) / 2;
+    seiren_dsp_upsample2(in48, x + written, pairs);
+    written += 2 * pairs;
+    if (written < frames) {
+        float pair[2];
+        seiren_dsp_upsample2(in48 + pairs, pair, 1);
+        x[written] = pair[0];
+        g_us_hold = pair[1];
+        g_us_held = 1;
+    }
+}
+
 // Runs one chunk of at most STUDIO_FRAME samples at 48 kHz (twice that at
 // 96 kHz) through the frame bridge.
 static void studio_process_chunk(DenoiseState *st, float *x, int frames, int rateIs96k)
 {
     // 1. Push input into the 48 kHz accumulator (decimate first at 96 kHz).
-    int n48;
-    const float *push;
-    if (rateIs96k) {
-        n48 = frames / 2;
-        seiren_dsp_downsample2(x, g_st_tmp48, n48);
-        push = g_st_tmp48;
-    } else {
-        n48 = frames;
-        push = x;
-    }
+    const int n48 = rateIs96k ? studio_decimate(x, frames, g_st_tmp48) : frames;
+    const float *push = rateIs96k ? g_st_tmp48 : x;
     if (g_in_count + n48 > STUDIO_RING) { g_in_count = 0; return; }  // overflow guard (shouldn't happen)
     for (int i = 0; i < n48; i++) g_in_ring[g_in_count + i] = push[i];
     g_in_count += n48;
@@ -511,35 +561,32 @@ static void studio_process_chunk(DenoiseState *st, float *x, int frames, int rat
         }
     }
 
-    // 3. Drain n48 processed samples (zero-fill only during startup priming).
-    if (g_out_count >= n48) {
-        for (int i = 0; i < n48; i++) g_st_tmp48[i] = g_out_ring[i];
-        memmove(g_out_ring, g_out_ring + n48, (g_out_count - n48) * sizeof(float));
-        g_out_count -= n48;
+    // 3. Drain the 48 kHz samples this chunk's output needs. The lead-in keeps
+    //    the queue supplied, so the zero-fill is a guard (shouldn't happen).
+    const int need = rateIs96k ? (frames - g_us_held + 1) / 2 : frames;
+    if (g_out_count >= need) {
+        for (int i = 0; i < need; i++) g_st_tmp48[i] = g_out_ring[i];
+        memmove(g_out_ring, g_out_ring + need, (g_out_count - need) * sizeof(float));
+        g_out_count -= need;
     } else {
-        for (int i = 0; i < n48; i++) g_st_tmp48[i] = 0.0f;
+        for (int i = 0; i < need; i++) g_st_tmp48[i] = 0.0f;
     }
 
     // 4. Write back to x (interpolate to 96 kHz if needed).
     if (rateIs96k) {
-        seiren_dsp_upsample2(g_st_tmp48, x, n48);   // writes 2*n48 == frames
+        studio_interpolate(g_st_tmp48, x, frames);
     } else {
-        for (int i = 0; i < n48; i++) x[i] = g_st_tmp48[i];
+        for (int i = 0; i < frames; i++) x[i] = g_st_tmp48[i];
     }
 }
 
 void seiren_dsp_studio_process(float *x, int frames, int rateIs96k)
 {
     // A new state starts from an empty frame bridge and resampler history.
-    // Both belong to this thread, so it clears them as it adopts the state.
-    if (handoff_adopt(&g_studio) && g_studio.current != NULL) {
-        memset(g_ds_z, 0, sizeof(g_ds_z));
-        memset(g_us_z, 0, sizeof(g_us_z));
-        g_in_count = 0; g_out_count = 0; g_studio_primed = 0;
-    }
+    // Both belong to this thread, so it restarts them as it adopts the state.
+    if (handoff_adopt(&g_studio) && g_studio.current != NULL) studio_bridge_restart();
     DenoiseState *st = (DenoiseState *)g_studio.current;
     if (st == NULL || x == NULL || frames <= 0) return;        // disabled → passthrough
-    if (rateIs96k && (frames & 1)) return;                     // need even count to halve
 
     // A buffer longer than one RNNoise frame goes through the bridge one
     // frame's worth at a time, so it fits the fixed storage at any length.
