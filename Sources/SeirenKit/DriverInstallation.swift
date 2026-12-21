@@ -48,7 +48,13 @@ package enum DriverInstallation {
         [ ! -L "$1" ] || exit \(rejectedDriverStatus)
         /bin/mkdir -p "$2" || exit
         staging=$(/usr/bin/mktemp -d "$2/.SeirenFX.XXXXXX") || exit
-        trap '/bin/rm -rf "$staging"' EXIT
+        previous="$staging/previous.driver"
+        # Put the previous driver back if the new one did not take its place.
+        # If that fails, keep the staging directory: it holds the only complete driver.
+        trap 'if { [ -e "$previous" ] || [ -L "$previous" ]; } && [ ! -e "$3" ] && [ ! -L "$3" ]; then
+            /bin/mv "$previous" "$3" || exit 1
+        fi
+        /bin/rm -rf "$staging"' EXIT
         staged="$staging/${3##*/}"
         /bin/cp -RH "$1" "$staged" || exit
         [ -d "$staged" ] && [ ! -L "$staged" ] || exit \(rejectedDriverStatus)
@@ -58,7 +64,10 @@ package enum DriverInstallation {
         else
             /usr/bin/codesign --verify --strict --all-architectures "$staged"
         fi || exit \(rejectedDriverStatus)
-        /bin/rm -rf "$3" && /bin/mv "$staged" "$3"\(privileged ? " && \(restartAudio)" : "")
+        if [ -e "$3" ] || [ -L "$3" ]; then
+            /bin/mv "$3" "$previous" || exit
+        fi
+        /bin/mv "$staged" "$3"\(privileged ? " && \(restartAudio)" : "")
         """
         try run(shell, arguments: [source.path, destinationDirectory.path, installed.path, requirement ?? ""],
                 privileged: privileged, execute: execute)

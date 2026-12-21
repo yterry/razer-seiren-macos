@@ -39,6 +39,69 @@ final class DriverInstallerTests: XCTestCase {
         XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: destination.path), ["SeirenFX.driver"])
     }
 
+    func testReplacesThePreviousDriverAndLeavesNothingElseBehind() throws {
+        let root = try makeTemporaryDirectory()
+        let source = try makeSignedDriver(in: root.appendingPathComponent("App"), resource: "new driver")
+        let destination = root.appendingPathComponent("HAL")
+        let installed = try makeSignedDriver(in: destination, resource: "previous driver")
+
+        try DriverInstallation.install(source: source, destinationDirectory: destination,
+                                       privileged: false, signingIdentity: .adHoc)
+
+        try assertCompleteDriver(at: installed)
+        XCTAssertEqual(try resourceText(of: installed), "new driver")
+        XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: destination.path), ["SeirenFX.driver"])
+    }
+
+    func testLeavesACompleteDriverWhenAPreviousFileCannotBeDeleted() throws {
+        let root = try makeTemporaryDirectory()
+        let source = try makeSignedDriver(in: root.appendingPathComponent("App"), resource: "new driver")
+        let destination = root.appendingPathComponent("HAL")
+        let installed = try makeSignedDriver(in: destination, resource: "previous driver")
+        // Unlock the whole directory: the locked file may have moved. Runs before the block that removes it.
+        addTeardownBlock {
+            try Process.run(URL(fileURLWithPath: "/usr/bin/chflags"),
+                            arguments: ["-R", "nouchg", root.path]).waitUntilExit()
+        }
+        try run("/usr/bin/chflags", arguments: ["uchg", resourceFile(of: installed).path])
+
+        // Either result is fine as long as a complete driver is installed.
+        _ = try? DriverInstallation.install(source: source, destinationDirectory: destination,
+                                            privileged: false, signingIdentity: .adHoc)
+
+        try assertCompleteDriver(at: installed)
+        XCTAssertTrue(["previous driver", "new driver"].contains(try resourceText(of: installed)))
+        // A .SeirenFX.* directory may remain here, because the locked file inside it cannot be deleted.
+    }
+
+    func testPutsThePreviousDriverBackWhenTheNewOneCannotBeMovedIntoPlace() throws {
+        let root = try makeTemporaryDirectory()
+        let source = try makeSignedDriver(in: root.appendingPathComponent("App"), resource: "new driver")
+        let destination = root.appendingPathComponent("HAL")
+        let installed = try makeSignedDriver(in: destination, resource: "previous driver")
+        let copy = root.appendingPathComponent("copy.driver")
+        try FileManager.default.copyItem(at: installed, to: copy)
+
+        XCTAssertThrowsError(try DriverInstallation.install(
+            source: source, destinationDirectory: destination, privileged: false,
+            signingIdentity: .adHoc, execute: { arguments in
+                let parts = arguments[2].components(separatedBy: #"/bin/mv "$staged" "$3""#)
+                XCTAssertEqual(parts.count, 2, "Expected one command that moves the new driver into place")
+                var failing = arguments
+                failing[2] = parts.joined(separator: "/usr/bin/false")
+                return try DriverInstallation.runAppleScript(failing)
+            }
+        )) { error in
+            guard case .scriptFailed = error as? DriverInstallation.Failure else {
+                return XCTFail("Expected scriptFailed, got \(error)")
+            }
+        }
+
+        try assertCompleteDriver(at: installed)
+        try run("/usr/bin/diff", arguments: ["-r", copy.path, installed.path])
+        XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: destination.path), ["SeirenFX.driver"])
+    }
+
     func testRejectsAChangedSealedResourceBeforeRunningThePrivilegedCommand() throws {
         let root = try makeTemporaryDirectory()
         let source = try makeSignedDriver(in: root)
@@ -155,7 +218,7 @@ final class DriverInstallerTests: XCTestCase {
         return root
     }
 
-    private func makeSignedDriver(in parent: URL) throws -> URL {
+    private func makeSignedDriver(in parent: URL, resource: String = "sealed driver resource") throws -> URL {
         let driver = parent.appendingPathComponent("SeirenFX.driver")
         let contents = driver.appendingPathComponent("Contents")
         let macOS = contents.appendingPathComponent("MacOS")
@@ -172,12 +235,27 @@ final class DriverInstallerTests: XCTestCase {
         ]
         try PropertyListSerialization.data(fromPropertyList: info, format: .xml, options: 0)
             .write(to: contents.appendingPathComponent("Info.plist"))
-        try Data("sealed driver resource".utf8).write(to: resources.appendingPathComponent("test.txt"))
+        try Data(resource.utf8).write(to: resourceFile(of: driver))
         try run("/usr/bin/codesign", arguments: ["--force", "--sign", "-", driver.path])
         return driver
     }
 
-    private func run(_ executable: String, arguments: [String]) throws {
+    private func resourceFile(of driver: URL) -> URL {
+        driver.appendingPathComponent("Contents/Resources/test.txt")
+    }
+
+    private func resourceText(of driver: URL) throws -> String {
+        try String(contentsOf: resourceFile(of: driver), encoding: .utf8)
+    }
+
+    private func assertCompleteDriver(at driver: URL) throws {
+        let directory = driver.deletingLastPathComponent()
+        let files = try FileManager.default.subpathsOfDirectory(atPath: directory.path).sorted()
+        try run("/usr/bin/codesign", arguments: ["--verify", "--strict", driver.path],
+                context: "\(directory.lastPathComponent) holds \(files)")
+    }
+
+    private func run(_ executable: String, arguments: [String], context: String = "") throws {
         let process = Process()
         let output = Pipe()
         process.executableURL = URL(fileURLWithPath: executable)
@@ -187,6 +265,6 @@ final class DriverInstallerTests: XCTestCase {
         try process.run()
         let message = String(decoding: output.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self)
         process.waitUntilExit()
-        XCTAssertEqual(process.terminationStatus, 0, "\(executable): \(message)")
+        XCTAssertEqual(process.terminationStatus, 0, "\(executable): \(message)\(context)")
     }
 }
