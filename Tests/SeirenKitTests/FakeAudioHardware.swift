@@ -347,6 +347,11 @@ final class FakeClock: EngineClock {
         timers.first { !$0.isCancelled && $0.repeats && $0.interval == interval }?.action
     }
 
+    /// The same for a one-shot timer.
+    func pendingOneShotAction(after interval: TimeInterval) -> (@MainActor () -> Void)? {
+        timers.first { !$0.isCancelled && !$0.repeats && $0.interval == interval }?.action
+    }
+
     func schedule(after interval: TimeInterval, repeats: Bool,
                   _ action: @escaping @MainActor @Sendable () -> Void) -> any EngineTimer {
         precondition(!repeats || interval > 0, "a repeating timer needs a positive interval")

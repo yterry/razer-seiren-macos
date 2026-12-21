@@ -314,7 +314,7 @@ public final class LightingController {
     public weak var delegate: LightingControllerDelegate?
 
     /// True while a Chroma-capable mic's vendor channel is attached.
-    public private(set) var deviceConnected = false
+    public var deviceConnected: Bool { currentDevice != nil }
     /// The registry model of the attached Razer mic, Chroma-capable or not;
     /// nil when none (or an unknown PID) is attached. Lets the UI tell "no mic
     /// plugged in" from "this mic has no Chroma lighting" (V3 Mini) and hide
@@ -327,23 +327,30 @@ public final class LightingController {
     public private(set) var desiredState: LightingState?
 
     private let hid: any LightingHIDManager
+    private let clock: any EngineClock
     private let models: [DeviceModel]
     /// Vendor usage pages of the Chroma-capable models (the send path).
     private let usagePages: Set<Int>
+    /// The device lighting is sent to: the most recently attached collection
+    /// that takes lighting, or nil when none is attached.
     private var currentDevice: (any LightingHIDDevice)? {
         didSet { if currentDevice !== oldValue { framing = nil } }
     }
     /// Every attached HID collection that belongs to a registry model, with
     /// that model. One mic can surface as several IOHIDDevices (macOS may
     /// split its top-level collections), so `attachedModel` is derived from
-    /// what remains rather than cleared on the first removal. The model is
-    /// kept so that nothing asks the device for it again while an exchange
-    /// is using the device.
-    private var attachedDevices: [(device: any LightingHIDDevice, model: DeviceModel)] = []
-    /// Monotonic token: a newer apply()/reassert() invalidates any retry chain
-    /// still scheduled by an older reassert, so stale retries can't overwrite
-    /// a fresher user choice or pile up after repeated wakes.
+    /// what remains rather than cleared on the first removal, and so is
+    /// `currentDevice`. The model and whether the collection takes lighting
+    /// are kept so that nothing asks the device for them again while an
+    /// exchange is using the device.
+    private var attachedDevices: [(device: any LightingHIDDevice, model: DeviceModel, takesLighting: Bool)] = []
+    /// Monotonic token: a newer apply(), reassert() or attach, or the removal
+    /// of the current device, invalidates any older retry chain, so stale
+    /// retries can't overwrite a fresher user choice or pile up after
+    /// repeated wakes.
     private var assertGeneration = 0
+    /// The next retry of the current chain, while it waits out its interval.
+    private var retryTimer: (any EngineTimer)?
     /// Every exchange with a device runs here, one at a time, so the main
     /// thread never waits for a reply and two changes never talk to the
     /// device at once.
@@ -355,8 +362,8 @@ public final class LightingController {
     /// exchange follows it, with the state desired by then, so the device
     /// ends in the latest state and a change that never started is not sent.
     private var assertQueued = false
-    /// What to run after the queued exchange: the next step of the `reassert`
-    /// retry chain that asked for it.
+    /// What to run after the queued exchange: the next step of the retry
+    /// chain that asked for it.
     private var queuedCompletion: (@MainActor @Sendable () -> Void)?
     /// The framing `currentDevice` last answered. Later exchanges send every
     /// command with it alone. Nil until the device has answered once.
@@ -366,11 +373,14 @@ public final class LightingController {
         self.init(models: models, hid: IOKitLightingManager())
     }
 
-    /// The same controller over any `LightingHIDManager`. Tests pass a fake.
-    package init(models: [DeviceModel] = DeviceRegistry.all(), hid: any LightingHIDManager) {
+    /// The same controller over any `LightingHIDManager` and `EngineClock`.
+    /// Tests pass fakes.
+    package init(models: [DeviceModel] = DeviceRegistry.all(), hid: any LightingHIDManager,
+                 clock: any EngineClock = SystemClock()) {
         self.models = models
         usagePages = Set(models.filter(\.chromaLighting).map { Int($0.hidUsagePage) })
         self.hid = hid
+        self.clock = clock
     }
 
     /// Start tracking hotplug. Nothing opens a device until `apply` or an
@@ -385,7 +395,7 @@ public final class LightingController {
     /// replug is handled automatically.
     public func apply(_ state: LightingState) {
         desiredState = state
-        assertGeneration &+= 1
+        supersedeRetries()
         assertDesiredState()
     }
 
@@ -395,33 +405,45 @@ public final class LightingController {
     /// callback fires, so without this the user's choice stays lost until a
     /// replug or app restart. The device can also answer late for a few
     /// seconds after wake, so transient failures retry on a fixed interval.
+    /// An attach runs the same retry chain, because a replugged device can
+    /// answer late too.
     ///
     /// No-op until the user has ever configured lighting (`desiredState`
     /// nil), preserving the "never touch an unconfigured device" contract.
     public func reassert(attempts: Int = 5, interval: TimeInterval = 1.5) {
         guard desiredState != nil else { return }
-        assertGeneration &+= 1
+        supersedeRetries()
         attemptReassert(remaining: attempts, interval: interval,
                         generation: assertGeneration)
+    }
+
+    /// End the current retry chain. Cancelling the timer is not enough: its
+    /// action may already be queued, and an exchange still in flight would
+    /// schedule the next retry when it ends. Both check the generation.
+    private func supersedeRetries() {
+        assertGeneration &+= 1
+        retryTimer?.cancel()
+        retryTimer = nil
     }
 
     private func attemptReassert(remaining: Int, interval: TimeInterval,
                                  generation: Int) {
         guard generation == assertGeneration else { return }  // superseded
         assertDesiredState { [weak self] in
-            guard let self, let error = self.lastError, Self.isTransient(error), remaining > 1
+            guard let self, generation == self.assertGeneration,
+                  let error = self.lastError, Self.isTransient(error), remaining > 1
             else { return }
-            Task { [weak self] in
-                try? await Task.sleep(for: .seconds(interval))
+            self.retryTimer = self.clock.schedule(after: interval, repeats: false) { [weak self] in
                 self?.attemptReassert(remaining: remaining - 1, interval: interval,
                                       generation: generation)
             }
         }
     }
 
-    /// Errors worth retrying after a wake. `.noDevice` is deliberately not
-    /// transient: reconnection is the attach callback's job, and it already
-    /// re-asserts. `.permissionDenied` is TCC - retrying can't fix it.
+    /// Errors worth retrying after a wake or an attach. `.noDevice` is
+    /// deliberately not transient: reconnection is the attach callback's job,
+    /// and it starts a retry chain of its own. `.permissionDenied` is TCC -
+    /// retrying can't fix it.
     nonisolated static func isTransient(_ error: LightingError) -> Bool {
         switch error {
         case .io, .noReply, .deviceRejected: return true
@@ -432,19 +454,16 @@ public final class LightingController {
     private func attached(_ device: any LightingHIDDevice) {
         guard let model = Self.model(of: device, in: models)
         else { return }   // some other Razer device (keyboard/mouse) - ignore
-        attachedDevices.append((device, model))
         // Only a Chroma-capable model's vendor-channel collection is ever
         // opened or written to. Each top-level HID collection arrives as its
         // own device; only the Razer vendor-channel one takes control reports.
-        if model.chromaLighting,
-           usagePages.contains(where: device.carriesUsagePage) {
+        let takesLighting = model.chromaLighting && usagePages.contains(where: device.carriesUsagePage)
+        attachedDevices.append((device, model, takesLighting))
+        if takesLighting {
             currentDevice = device
-            deviceConnected = true
-            refreshAttachedModel()
-            assertDesiredState()
-        } else {
-            refreshAttachedModel()
+            reassert()
         }
+        refreshAttachedModel()
         notify()
     }
 
@@ -453,8 +472,9 @@ public final class LightingController {
         else { return }
         attachedDevices.remove(at: index)
         if device === currentDevice {
-            currentDevice = nil
-            deviceConnected = false
+            supersedeRetries()
+            currentDevice = attachedDevices.last(where: \.takesLighting)?.device
+            if currentDevice != nil { reassert() }
         }
         refreshAttachedModel()
         notify()
@@ -483,10 +503,9 @@ public final class LightingController {
         guard let state = desiredState else { return }
         guard !exchangeInFlight else {
             assertQueued = true
-            // A request without a completion, from `apply` or an attach,
-            // keeps the one already queued. An attach must not end the retry
-            // chain, and after an `apply` the chain finds itself superseded.
-            queuedCompletion = completion ?? queuedCompletion
+            // The chain a queued completion belongs to is superseded by the
+            // request that takes its place, so the completion goes with it.
+            queuedCompletion = completion
             return
         }
         guard let device = currentDevice else {
