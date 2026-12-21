@@ -20,7 +20,7 @@ Closes #
 ## How I tested it
 
 - [ ] `swift build` succeeds
-- [ ] `make test` passes
+- [ ] `make test` passes (with only the Command Line Tools: `make test-scripts` passes, and CI runs the rest)
 - [ ] Smoke-tested `swift run seiren-mac` (if app/engine changed)
 
 **Device(s) tested on** (for anything touching audio/device behavior):

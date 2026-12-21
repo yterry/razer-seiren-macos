@@ -259,6 +259,32 @@ Then:
    output for device work.
 3. CI (`.github/workflows/ci.yml`) must stay **green**. If it's red, it's not ready.
 
+### Without Xcode
+
+`swift test` needs XCTest, which comes with Xcode, so with only the Command Line Tools it cannot run, and neither can the last step of `make test`.
+Every other step of `make test` works without Xcode:
+
+```sh
+make test-scripts    # make test without swift test
+```
+
+`swift build` and `swift run seiren-probe` work with only the Command Line Tools on some toolchains; pull request #100 was built that way.
+If the package manifest fails to link, see [Build error with only the Command Line Tools](README.md#build-error-with-only-the-command-line-tools).
+Without Xcode, say in the pull request that you ran `make test-scripts` but not `swift test`, and let CI run it.
+
+### What CI runs on a pull request
+
+A pull request runs the three jobs in `.github/workflows/ci.yml`:
+
+- **Build & test (macOS)**, on Apple silicon: `swift build`, the driver tests and `swift test`, then it builds the Seiren FX driver, loads it and checks the devices it publishes.
+- **Build, test & launch (Intel)**: `swift build`, the driver tests and `swift test`, then it packages the app, verifies the archive and launches the app.
+- **Sanitizers (macOS)**: the driver tests and `swift test` again, under sanitizers.
+
+The release workflow's dry run (`.github/workflows/release.yml`), which runs `make test`, runs on a pull request only when it changes `scripts/`, the `Makefile`, `Package.swift`, `Driver/` or the release workflow itself.
+
+GitHub can hold a first-time contributor's CI run until a maintainer approves it.
+A run that shows as waiting has not failed; it starts once it is approved.
+
 Small, well-scoped PRs review fastest. Thank you.
 
 ## Releasing
