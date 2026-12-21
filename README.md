@@ -157,7 +157,7 @@ See [Monitoring modes](#monitoring-modes) for details.
 - **Auto — only while an app uses the mic** *(recommended)*: monitor **only when another app is recording from the Seiren** - i.e. while you're on a Zoom/Teams call.
   The recording indicator stays on only while an app is recording.
   *(Uses the macOS 14+ per-process audio API; on older macOS it behaves like "On — always".)*
-  So your first words aren't cut off, Auto keeps the Seiren's headphone side running silently while you're at the Mac.
+  So your first words aren't cut off, Auto keeps the Seiren's headphone side running silently while you're at the Mac, when Seiren FX is installed.
   When an app starts recording, the mic is already awake and your voice reaches the app in under a tenth of a second, instead of about a quarter of a second from cold.
   This doesn't record anything or turn on the recording indicator, and it pauses while the display or the Mac sleeps.
   The V3 Mini has no headphone side, so it still starts from cold.
@@ -182,7 +182,7 @@ Now Seiren FX keeps carrying your voice from another mic:
   Without one, it uses your Mac's default input (never Seiren FX itself), then the built-in mic, and switches back the moment the Seiren returns.
 - Pick a specific mic under **Input ▸** to process that one instead.
   While it is unplugged, Automatic takes over.
-- Another mic runs only while an app records from Seiren FX, in both **On — always** and **Auto**, so the macOS recording indicator stays off the rest of the time.
+- Another mic runs only while an app records from Seiren FX, or from Seiren Stream Mix while the Stream Mixer is on, in both **On — always** and **Auto**, so the macOS recording indicator stays off the rest of the time.
   The first line of the menu says which mic Seiren FX is using.
 - Another mic gets the EQ and noise suppression but no headphone monitoring: hearing yourself needs the Seiren's own headphone jack.
 
@@ -251,7 +251,7 @@ Under **🎙 → Voice ▸ Noise suppression** (creator path - needs Seiren FX):
   With the gate selected, the Voice menu offers **Gate for a quiet room** (-60 dBFS), **Gate for a normal room** (-50 dBFS, the default) and **Gate for a noisy room** (-40 dBFS).
 - **Studio Denoise (RNNoise)** - a neural denoiser that strips *steady* background noise (fan, AC, hum, computer) while you talk.
   Best quality.
-  It adds ~10 ms of latency, but **only on the SeirenFX broadcast** - your **headphone monitor stays low-latency** (it gets gate + EQ, not Studio), so hearing yourself never feels laggy.
+  It adds ~10 ms of latency, but **only on the SeirenFX broadcast** - your **headphone monitor stays low-latency** (it gets the EQ, not Studio), so hearing yourself never feels laggy.
   Runs at 48 / 96 kHz; at other sample rates the Seiren FX route uses the gate instead, and the Voice menu says so.
 
 When you monitor through Seiren FX, the EQ and the gate are heard in your monitor **and** by apps recording **Seiren FX**; Studio denoise applies to the Seiren FX broadcast only.
@@ -309,13 +309,13 @@ The item can show two other states:
 
 ### Why monitoring is software
 
-macOS blocks every route to the Seiren's hardware sidetone, so the app copies the mic to your headphones itself, which adds about one audio buffer (a few milliseconds) of delay.
+macOS blocks every route to the Seiren's hardware sidetone, so the app copies the mic to your headphones itself, which adds a short delay that depends on the audio buffer: at 48 kHz the app asks for a buffer of about 3 ms, or about 11 ms while the Seiren is also the Mac's sound output.
 The details are in [How it works](CONTRIBUTING.md#how-it-works), [the latency trade-off](CONTRIBUTING.md#the-latency-trade-off-honestly), [Architecture](CONTRIBUTING.md#architecture), and [Why software monitoring?](docs/HARDWARE_SIDETONE.md#why-software-monitoring-the-hardware-sidetone-path-macos-blocks).
 
 ### Heads-up / caveats
 
 - **Software monitoring, small latency.**
-  ≈ one audio buffer (a few ms).
+  The delay depends on the audio buffer: at 48 kHz the app asks for about 3 ms, or about 11 ms while the Seiren is also the Mac's sound output.
   Great for hearing yourself; not a zero-latency hardware monitor.
   See [the latency trade-off](CONTRIBUTING.md#the-latency-trade-off-honestly).
 - **Needs Microphone permission (TCC).**
@@ -345,6 +345,7 @@ Click the microphone icon in the menu bar and look near the bottom of the menu.
 
 - If you see **Copy Diagnostics**, choose it, review the text, and paste it into **Diagnostics** on the form.
   It lists app and Seiren FX versions, your Seiren settings, audio devices, permissions, engine state and recent events.
+  It can also name other apps: the bundle identifiers of apps that are recording, or recently recorded, from the Seiren, Seiren FX or Seiren Stream Mix, and while the Stream Mixer runs, the names of the apps in it.
   Devices other than Seirens are listed by type only.
 - If **Copy Diagnostics** is missing, enter `not available in my version` in **Diagnostics**.
   For **macOS version**, open the Apple menu and choose **About This Mac**.
@@ -420,8 +421,9 @@ Click the microphone icon in the menu bar and look near the bottom of the menu.
 - Only the V3 Pro has a Chroma ring; the Lighting menu is hidden for a V3 Mini.
 - If **Lighting ▸** says "Lighting needs Input Monitoring access", choose **Open Input Monitoring Settings…** and turn on Seiren in **System Settings → Privacy & Security → Input Monitoring**.
 - "Applies when the Seiren is connected" means the app does not see the mic's lighting yet; check the USB cable and plug the mic back in.
+  A Seiren without its own row under Supported microphones (the Other Seirens line) has no lighting support, and the menu shows this line for it as well.
 - If it says "Couldn't reach the mic's lighting", choose **Try Again** under it.
-- From a source checkout: `swift run seiren-probe lighting` reads the firmware version, serial number, lighting mode and brightness.
+- From a source checkout: `swift run seiren-probe lighting` reads the firmware version, serial number, device mode and brightness.
 
 ### "Seiren quit unexpectedly last time"
 
@@ -436,7 +438,7 @@ Click the microphone icon in the menu bar and look near the bottom of the menu.
 - The first line of the menu should say "Monitoring:" and the Seiren's name.
 - Plug your headphones into the **Seiren's** jack, not the Mac's.
 - Drag the **Volume** slider up.
-- From a source checkout: `swift run seiren-probe monitor swmon 0.9` runs the same monitor the app uses until you press Return.
+- From a source checkout: `swift run seiren-probe monitor swmon 0.9` runs the diagnostic tool's own copy of the app's direct monitor until you press Return.
 
 ### Turn off Auto's standby
 
@@ -450,6 +452,7 @@ Click the microphone icon in the menu bar and look near the bottom of the menu.
 ## Uninstall
 
 1. Remove the Seiren FX driver, if you installed it: open **🎙 → Voice ▸ Uninstall Seiren FX…**, confirm, and enter your password.
+   Seiren 1.5.0 and earlier have no Uninstall item, so use the command below.
    Without the app, run this from a [source checkout](#building-from-source) instead:
    ```sh
    sudo scripts/install-driver.sh --uninstall
@@ -497,7 +500,8 @@ swift build
 ### Run the tests / dev build
 
 ```sh
-make test                          # every check a pull request must pass: release scripts, driver, swift test
+make test                          # the checks to run before a pull request: release scripts, driver, swift test (CONTRIBUTING.md lists what CI runs)
+make test-scripts                  # the same checks without swift test, for a Mac without Xcode
 swift test                         # unit tests (SeirenKit and the app)
 bash scripts/test-driver.sh        # SeirenFX driver tests
 swift run seiren-mac               # debug build of the menu-bar app

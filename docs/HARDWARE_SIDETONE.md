@@ -105,14 +105,15 @@ AudioDeviceDestroyIOProcID(dev, procID)
 
 - **No entitlements, no kext, no reverse engineering.** Just public Core Audio.
 - **Confirmed audible** on real hardware (`swift run seiren-probe monitor swmon`).
-- **Cost: a little latency** — about one audio I/O buffer (a few ms, tunable via
-  `kAudioDevicePropertyBufferFrameSize`). Inaudible-to-negligible for hearing your
+- **Cost: a little latency** — a short delay that depends on the audio I/O buffer
+  (at 48 kHz the app asks for a buffer of about 3 ms, or about 11 ms while the
+  Seiren is also the Mac's sound output). Inaudible-to-negligible for hearing your
   own voice; not a substitute for true zero-latency hardware monitoring.
 - **Requires Microphone permission (TCC)** — we read the mic to play it back. The
   app handles the prompt.
 
 This is the trade we ship: we can't reach the hardware sidetone, but we *can* give
-you working monitoring with public APIs and a few milliseconds of delay.
+you working monitoring with public APIs and a short delay.
 
 ## Evidence trail
 

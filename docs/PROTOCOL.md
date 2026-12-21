@@ -204,8 +204,8 @@ Synapse registers the mic with its lighting driver as
 claimInterface: 3, report_id: 7` ("Camy" is the V3 Pro's internal codename; the
 audio DLL names the device `CRzCamyAudioDevice`).
 
-The report body is **64 bytes** (65 on the wire with the report ID; the §1 table's
-"63 B" was a bad early read of the descriptor).
+The report body is **64 bytes** (65 on the wire with the report ID), as the row for
+report `0x07` in the §1 table says.
 Layout - the classic Razer control report, shortened from openrazer's 90 bytes:
 
 | Offset | Field | Notes |
@@ -278,7 +278,8 @@ From Razer's public device manifest
 - `lighting_driver.log`: the device.register JSON quoted in §5.1.
 - `products_1422_mw*.log`: 400+ full `dataSend` byte dumps (audio class `0x08`
   plus `Set Device Mode`), which pin the 64-byte layout and the checksum rule.
-  `RazerLightingTests` replays four of them byte-for-byte.
+  `RazerLightingTests` compares two of them byte for byte and the checksum byte
+  of two more.
 - Synapse's lighting-engine web app (public, apps.razer.com
   `synapse/lighting-engine/static/js/`): the `rzDevice25AudioCamyT3V2` class
   (`_createDataSend`, `_calculateChecksum`, `generateChromaFrameData`) and the

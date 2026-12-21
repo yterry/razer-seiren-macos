@@ -154,7 +154,7 @@ public enum ProbeArguments {
         ("mix [seconds] [--app <bundle ID>]...", "Run the Stream Mixer, record Stream Mix and report its peaks"),
         ("procmon", "Watch which processes record audio"),
         ("driver-check", "Check the installed Seiren FX driver's devices"),
-        ("lighting [info]", "Read the firmware, serial number, lighting mode and brightness"),
+        ("lighting [info]", "Read the firmware, serial number, device mode and brightness"),
         ("lighting scan", "List the Razer HID collections"),
         ("lighting static RRGGBB", "Show one color"),
         ("lighting off|spectrum|breathing|wave|fire|wheel", "Turn the lighting off or start a built-in effect"),
