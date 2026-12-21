@@ -153,7 +153,7 @@ Sources/
     MonitorEngine.swift      IOProc: mic → gate → EQ → monitor; +Studio → Seiren FX
     AudioDevices.swift       Core Audio device + recording-process queries
     AudioHardware.swift      everything MonitorEngine asks of Core Audio, behind a protocol tests fake
-    EngineClock.swift        the clock and timers the engines and the update check use, so tests can move time forward
+    EngineClock.swift        the clock and timers the engines, the update check and the lighting use, so tests can move time forward
     MixerEngine.swift        Stream Mixer: process taps + Seiren FX → Seiren Stream Mix
     MixerHardware.swift      the process taps and devices MixerEngine asks Core Audio for
     EQEngine.swift           RBJ-cookbook coefficient math + voice presets

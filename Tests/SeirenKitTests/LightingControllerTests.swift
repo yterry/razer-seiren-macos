@@ -6,7 +6,8 @@ import IOKit
 /// controller: framing calibration, reply polling and errors on a
 /// `FakeLightingDevice`, hotplug through a `FakeLightingManager`, state
 /// bookkeeping, exchanges that leave the main actor free, the wake-time
-/// `reassert()` contract, and its retry policy.
+/// `reassert()` contract, and the retries after a wake or an attach, which
+/// wait on a `FakeClock`.
 ///
 /// No test opens a HID device. Every controller is on a `FakeLightingManager`
 /// and is given its models, so `.noDevice` outcomes do not depend on the mic or
@@ -47,15 +48,15 @@ final class LightingControllerTests: XCTestCase {
         await waitForChanges(told + 1, on: recorder)
     }
 
-    /// A started controller on a fake manager with `device` attached.
-    private func controller(attaching device: FakeLightingDevice)
+    /// A started controller on a fake manager with `device` attached, if any.
+    private func controller(attaching device: FakeLightingDevice? = nil, clock: FakeClock = FakeClock())
         -> (controller: LightingController, hid: FakeLightingManager, recorder: Recorder) {
         let hid = FakeLightingManager()
-        let controller = LightingController(models: DeviceRegistry.builtins, hid: hid)
+        let controller = LightingController(models: DeviceRegistry.builtins, hid: hid, clock: clock)
         let recorder = Recorder()
         controller.delegate = recorder
         controller.start()
-        hid.attach(device)
+        if let device { hid.attach(device) }
         return (controller, hid, recorder)
     }
 
@@ -106,17 +107,20 @@ final class LightingControllerTests: XCTestCase {
     func testReassertWithoutDeviceFailsOnceAndDoesNotRetry() {
         // .noDevice is not transient (reconnection is the attach callback's
         // job), so a wake with no mic attached asserts exactly once.
-        let controller = LightingController(models: DeviceRegistry.builtins, hid: FakeLightingManager())
+        let clock = FakeClock()
+        let controller = LightingController(models: DeviceRegistry.builtins, hid: FakeLightingManager(), clock: clock)
         let recorder = Recorder()
         controller.delegate = recorder
         controller.apply(LightingState(effect: .spectrum))
         XCTAssertEqual(recorder.changes, 1)
 
-        controller.reassert(attempts: 3, interval: 0.05)
+        controller.reassert(attempts: 3, interval: 1.5)
         XCTAssertEqual(recorder.changes, 2)
+        XCTAssertEqual(clock.pendingTimerCount, 0)
 
-        RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.25))
+        clock.advance(by: 10)
         XCTAssertEqual(recorder.changes, 2, "no retries may fire for .noDevice")
+        XCTAssertEqual(clock.pendingTimerCount, 0)
     }
 
     func testNonChromaModelIsNeverALightingCandidate() throws {
@@ -451,65 +455,317 @@ final class LightingControllerTests: XCTestCase {
 
     // MARK: Retries after wake
 
+    /// Move `clock` to the moment the pending 1.5 s retry fires, and check
+    /// that it does not fire earlier.
+    private func fireRetry(on clock: FakeClock, file: StaticString = #filePath, line: UInt = #line) {
+        clock.advance(by: 1.25)
+        XCTAssertEqual(clock.pendingTimerCount, 1, "the retry fired early", file: file, line: line)
+        clock.advance(by: 0.25)
+        XCTAssertEqual(clock.pendingTimerCount, 0, "the retry did not fire", file: file, line: line)
+    }
+
     func testReassertRetriesASilentDeviceUntilItsAttemptsRunOut() async {
         let device = FakeLightingDevice(answering: [])
-        let (controller, _, recorder) = controller(attaching: device)
+        let clock = FakeClock()
+        let (controller, _, recorder) = controller(attaching: device, clock: clock)
         await applyAndSettle(LightingState(effect: .spectrum), to: controller, recorder)
         XCTAssertEqual(controller.lastError, .noReply)
+        XCTAssertEqual(clock.pendingTimerCount, 0, "a change the user makes is not retried")
         let told = recorder.changes
 
-        controller.reassert(attempts: 3, interval: 0.01)
+        controller.reassert(attempts: 3, interval: 1.5)
+        await waitForChanges(told + 1, on: recorder)
+        XCTAssertEqual(device.openCount, 2, "one exchange for the apply and one per attempt")
+        fireRetry(on: clock)
+        await waitForChanges(told + 2, on: recorder)
+        XCTAssertEqual(device.openCount, 3)
+        fireRetry(on: clock)
         await waitForChanges(told + 3, on: recorder)
-        try? await Task.sleep(for: .seconds(0.2))
+        XCTAssertEqual(device.openCount, 4)
 
         XCTAssertEqual(controller.lastError, .noReply)
-        XCTAssertEqual(device.openCount, 4, "one exchange for the apply and one per attempt")
-        XCTAssertEqual(recorder.changes, told + 3)
+        XCTAssertEqual(clock.pendingTimerCount, 0)
     }
 
     func testReassertStopsRetryingOnceTheDeviceAnswers() async {
         let device = FakeLightingDevice(answering: [])
-        let (controller, _, recorder) = controller(attaching: device)
+        let clock = FakeClock()
+        let (controller, _, recorder) = controller(attaching: device, clock: clock)
         await applyAndSettle(LightingState(effect: .spectrum), to: controller, recorder)
         let told = recorder.changes
 
-        // The delegate is told of the first attempt before its retry is
-        // scheduled, so the device answers from the retry on.
-        recorder.onChange = { [unowned recorder] in
-            guard recorder.changes == told + 1 else { return }
-            XCTAssertEqual(controller.lastError, .noReply)
-            device.reads[.prefixed] = [.reply(status: RazerReport.ReplyStatus.success.rawValue)]
-        }
-        controller.reassert(attempts: 5, interval: 0.01)
+        controller.reassert(attempts: 5, interval: 1.5)
+        await waitForChanges(told + 1, on: recorder)
+        XCTAssertEqual(controller.lastError, .noReply)
+        device.reads[.prefixed] = [.reply(status: RazerReport.ReplyStatus.success.rawValue)]
+        fireRetry(on: clock)
         await waitForChanges(told + 2, on: recorder)
-        try? await Task.sleep(for: .seconds(0.2))
 
         XCTAssertNil(controller.lastError)
-        XCTAssertEqual(recorder.changes, told + 2, "a retry that succeeds is the last one")
+        XCTAssertEqual(device.openCount, 3)
+        XCTAssertEqual(clock.pendingTimerCount, 0, "a retry that succeeds is the last one")
     }
 
     func testAChangeDuringARetryWaitCancelsTheRetry() async {
         let device = FakeLightingDevice(answering: [])
-        let (controller, _, recorder) = controller(attaching: device)
+        let clock = FakeClock()
+        let (controller, _, recorder) = controller(attaching: device, clock: clock)
+        await applyAndSettle(LightingState(effect: .spectrum), to: controller, recorder)
+        controller.reassert(attempts: 3, interval: 1.5)
+        await waitForChanges(recorder.changes + 1, on: recorder)
+        XCTAssertEqual(controller.lastError, .noReply)
+        XCTAssertEqual(clock.pendingTimerCount, 1)
+
+        await applyAndSettle(LightingState(effect: .static, color: green, brightnessPercent: 80),
+                             to: controller, recorder)
+        XCTAssertEqual(clock.pendingTimerCount, 0, "the change cancels the retry's timer")
+        let opens = device.openCount
+        clock.advance(by: 10)
+
+        // An exchange started by a retry would end before this one and show
+        // up in the count.
+        await applyAndSettle(LightingState(effect: .spectrum), to: controller, recorder)
+        XCTAssertEqual(device.openCount, opens + 1, "the cancelled retry must not reach the device")
+        XCTAssertEqual(clock.pendingTimerCount, 0)
+    }
+
+    func testARetryAlreadyQueuedWhenAChangeIsMadeDoesNotReachTheDevice() async throws {
+        let device = FakeLightingDevice(answering: [])
+        let clock = FakeClock()
+        let (controller, _, recorder) = controller(attaching: device, clock: clock)
+        await applyAndSettle(LightingState(effect: .spectrum), to: controller, recorder)
+        controller.reassert()
+        await waitForChanges(recorder.changes + 1, on: recorder)
+        let queuedRetry = try XCTUnwrap(clock.pendingOneShotAction(after: 1.5))
+
+        await applyAndSettle(LightingState(effect: .wave), to: controller, recorder)
+        let opens = device.openCount
+        queuedRetry()
+
+        await applyAndSettle(LightingState(effect: .spectrum), to: controller, recorder)
+        XCTAssertEqual(device.openCount, opens + 1)
+    }
+
+    func testAChangeDuringARetriedExchangeEndsTheRetries() async {
+        let device = FakeLightingDevice(answering: [])
+        let clock = FakeClock()
+        let (controller, _, recorder) = controller(attaching: device, clock: clock)
         await applyAndSettle(LightingState(effect: .spectrum), to: controller, recorder)
         let told = recorder.changes
+        device.holdWaits()
 
-        // The delegate is told of the first attempt before its retry is
-        // scheduled, so the change is made while the retry waits out its
-        // interval.
-        let change = LightingState(effect: .static, color: green, brightnessPercent: 80)
-        recorder.onChange = { [unowned recorder] in
-            guard recorder.changes == told + 1 else { return }
-            XCTAssertEqual(controller.lastError, .noReply)
-            Task { @MainActor in controller.apply(change) }
-        }
-        controller.reassert(attempts: 3, interval: 0.3)
-        // Told of the first attempt and of the change.
+        controller.reassert()
+        XCTAssertTrue(device.reachesHeldWait())
+        controller.apply(LightingState(effect: .wave))
+        device.releaseWaits()
+        // Told of the result of the reassert and of the change.
         await waitForChanges(told + 2, on: recorder)
-        let sends = device.sends.count
-        try? await Task.sleep(for: .seconds(0.6))
 
-        XCTAssertEqual(device.sends.count, sends, "the cancelled retry must not reach the device")
+        XCTAssertEqual(controller.lastError, .noReply)
+        XCTAssertEqual(clock.pendingTimerCount, 0, "neither the old chain nor the change schedules a retry")
+    }
+
+    // MARK: Retries after an attach
+
+    func testADeviceThatAnswersLateAfterAReconnectGetsTheStateOnTheRetry() async {
+        let device = FakeLightingDevice()
+        let clock = FakeClock()
+        let (controller, hid, recorder) = controller(attaching: device, clock: clock)
+        await applyAndSettle(LightingState(effect: .spectrum), to: controller, recorder)
+        XCTAssertNil(controller.lastError)
+        hid.remove(device)
+        device.reads = [:]
+        let opens = device.openCount
+        let told = recorder.changes
+
+        hid.attach(device)
+        // Told of the attach and of the result of the exchange it starts.
+        await waitForChanges(told + 2, on: recorder)
+        clock.advance(by: 1.25)
+        XCTAssertEqual(device.openCount, opens + 1)
+        XCTAssertEqual(controller.lastError, .noReply)
+
+        device.reads[.prefixed] = [.reply(status: RazerReport.ReplyStatus.success.rawValue)]
+        clock.advance(by: 0.25)
+        await waitForChanges(told + 3, on: recorder)
+        XCTAssertNil(controller.lastError)
+        XCTAssertEqual(device.openCount, opens + 2)
+        XCTAssertEqual(clock.pendingTimerCount, 0)
+    }
+
+    func testADeviceThatNeverAnswersGetsFiveExchangesAfterAnAttach() async {
+        let device = FakeLightingDevice(answering: [])
+        let clock = FakeClock()
+        let (controller, hid, recorder) = controller(clock: clock)
+        controller.apply(LightingState(effect: .spectrum))
+        hid.attach(device)
+        let told = recorder.changes
+
+        for attempt in 1...5 {
+            await waitForChanges(told + attempt, on: recorder)
+            XCTAssertEqual(device.openCount, attempt)
+            if attempt < 5 { fireRetry(on: clock) }
+        }
+
+        XCTAssertEqual(controller.lastError, .noReply)
+        XCTAssertEqual(clock.pendingTimerCount, 0)
+    }
+
+    func testADeviceThatRefusesToOpenIsNotRetriedAfterAnAttach() async {
+        let device = FakeLightingDevice()
+        device.openResult = kIOReturnNotPermitted
+        let clock = FakeClock()
+        let (controller, hid, recorder) = controller(clock: clock)
+        controller.apply(LightingState(effect: .spectrum))
+        let told = recorder.changes
+
+        hid.attach(device)
+        await waitForChanges(told + 2, on: recorder)
+
+        XCTAssertEqual(controller.lastError, .permissionDenied)
+        XCTAssertEqual(device.openCount, 1)
+        XCTAssertEqual(clock.pendingTimerCount, 0)
+    }
+
+    func testAnAttachWithoutASavedStateOpensAndSchedulesNothing() async {
+        let device = FakeLightingDevice(answering: [])
+        let clock = FakeClock()
+        let (controller, _, recorder) = controller(attaching: device, clock: clock)
+
+        XCTAssertTrue(controller.deviceConnected)
+        XCTAssertNil(controller.lastError)
+        XCTAssertEqual(clock.pendingTimerCount, 0)
+        // An exchange started by the attach would end before this one and
+        // show up in the count.
+        await applyAndSettle(LightingState(effect: .spectrum), to: controller, recorder)
+        XCTAssertEqual(device.openCount, 1)
+        XCTAssertEqual(clock.pendingTimerCount, 0)
+    }
+
+    func testAnAttachDuringAnExchangeRetriesFromTheQueuedOne() async {
+        let device = FakeLightingDevice(answering: [])
+        let clock = FakeClock()
+        let (controller, hid, recorder) = controller(attaching: device, clock: clock)
+        device.holdWaits()
+        controller.apply(LightingState(effect: .spectrum))
+        XCTAssertTrue(device.reachesHeldWait())
+        hid.remove(device)
+        hid.attach(device)
+        let told = recorder.changes
+
+        device.releaseWaits()
+        // Told of the result of the change and of the queued exchange.
+        await waitForChanges(told + 2, on: recorder)
+        XCTAssertEqual(device.openCount, 2)
+        fireRetry(on: clock)
+        await waitForChanges(told + 3, on: recorder)
+        XCTAssertEqual(device.openCount, 3)
+    }
+
+    func testRemovingTheLastDeviceCancelsTheRetry() async {
+        let device = FakeLightingDevice(answering: [])
+        let clock = FakeClock()
+        let (controller, hid, recorder) = controller(clock: clock)
+        controller.apply(LightingState(effect: .spectrum))
+        let told = recorder.changes
+        hid.attach(device)
+        await waitForChanges(told + 2, on: recorder)
+        XCTAssertEqual(clock.pendingTimerCount, 1)
+
+        hid.remove(device)
+
+        XCTAssertFalse(controller.deviceConnected)
+        XCTAssertEqual(clock.pendingTimerCount, 0)
+    }
+
+    // MARK: Several attached devices
+
+    func testRemovingTheSecondOfTwoDevicesLeavesTheFirstInUse() async {
+        let first = FakeLightingDevice()
+        let second = FakeLightingDevice()
+        let (controller, hid, recorder) = controller(attaching: first)
+        hid.attach(second)
+
+        hid.remove(second)
+
+        XCTAssertTrue(controller.deviceConnected)
+        await applyAndSettle(LightingState(effect: .spectrum), to: controller, recorder)
+        XCTAssertNil(controller.lastError)
+        XCTAssertEqual(first.sends.count, 2)
+        XCTAssertTrue(second.sends.isEmpty)
+    }
+
+    func testRemovingTheFirstOfTwoDevicesLeavesTheSecondInUse() async {
+        let first = FakeLightingDevice()
+        let second = FakeLightingDevice()
+        let (controller, hid, recorder) = controller(attaching: first)
+        hid.attach(second)
+
+        hid.remove(first)
+
+        XCTAssertTrue(controller.deviceConnected)
+        await applyAndSettle(LightingState(effect: .spectrum), to: controller, recorder)
+        XCTAssertNil(controller.lastError)
+        XCTAssertEqual(second.sends.count, 2)
+        XCTAssertTrue(first.sends.isEmpty)
+    }
+
+    func testRemovingBothDevicesEndsInNoDevice() {
+        let first = FakeLightingDevice()
+        let second = FakeLightingDevice()
+        let (controller, hid, _) = controller(attaching: first)
+        hid.attach(second)
+
+        hid.remove(second)
+        hid.remove(first)
+
+        XCTAssertFalse(controller.deviceConnected)
+        controller.apply(LightingState(effect: .spectrum))
+        XCTAssertEqual(controller.lastError, .noDevice)
+    }
+
+    func testRemovingTheCurrentDeviceSendsTheStateToTheMostRecentOfTheRest() async {
+        let first = FakeLightingDevice()
+        let second = FakeLightingDevice()
+        let third = FakeLightingDevice()
+        let clock = FakeClock()
+        let (controller, hid, recorder) = controller(attaching: first, clock: clock)
+        hid.attach(second)
+        hid.attach(third)
+        await applyAndSettle(LightingState(effect: .spectrum), to: controller, recorder)
+        XCTAssertEqual(third.openCount, 1)
+        second.reads = [:]
+        let told = recorder.changes
+
+        hid.remove(third)
+        // Told of the removal and of the result of the exchange it starts.
+        await waitForChanges(told + 2, on: recorder)
+        XCTAssertEqual(second.openCount, 1)
+        XCTAssertEqual(controller.lastError, .noReply)
+
+        second.reads[.prefixed] = [.reply(status: RazerReport.ReplyStatus.success.rawValue)]
+        fireRetry(on: clock)
+        await waitForChanges(told + 3, on: recorder)
+        XCTAssertNil(controller.lastError)
+        XCTAssertEqual(second.openCount, 2)
+        XCTAssertEqual(first.openCount, 0)
+    }
+
+    func testRemovingTheProNeverTurnsToAMiniThatIsStillAttached() async {
+        let pro = FakeLightingDevice()
+        let mini = FakeLightingDevice(productID: 0x056A, usagePages: [0xFF07])
+        let (controller, hid, recorder) = controller(attaching: pro)
+        hid.attach(mini)
+        await applyAndSettle(LightingState(effect: .spectrum), to: controller, recorder)
+        XCTAssertEqual(pro.sends.count, 2)
+
+        hid.remove(pro)
+
+        XCTAssertFalse(controller.deviceConnected)
+        controller.apply(LightingState(effect: .wave))
+        XCTAssertEqual(controller.lastError, .noDevice)
+        XCTAssertEqual(mini.openCount, 0)
+        XCTAssertTrue(mini.sends.isEmpty)
     }
 
     func testWakeRetryPolicy() {
