@@ -459,7 +459,7 @@ final class LightingControllerTests: XCTestCase {
     /// that it does not fire earlier.
     private func fireRetry(on clock: FakeClock, file: StaticString = #filePath, line: UInt = #line) {
         clock.advance(by: 1.25)
-        XCTAssertEqual(clock.pendingTimerCount, 1, "the retry fired early", file: file, line: line)
+        XCTAssertEqual(clock.pendingTimerCount, 1, "no retry is waiting just before 1.5 s", file: file, line: line)
         clock.advance(by: 0.25)
         XCTAssertEqual(clock.pendingTimerCount, 0, "the retry did not fire", file: file, line: line)
     }
