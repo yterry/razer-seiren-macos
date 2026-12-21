@@ -200,7 +200,8 @@ devices/             one JSON file per built-in model; scripts/generate-device-r
 Resources/           the app icon and en.lproj (Localizable.strings, InfoPlist.strings),
                      which scripts/package.sh puts into Seiren.app
 scripts/             build, install and test the Seiren FX driver; package, notarize, verify and
-                     checksum releases; write release notes; the tests `make test` runs for them
+                     checksum releases; write release notes; generate the built-in device list;
+                     the tests `make test` runs for them
 packaging/           a pointer to the Homebrew tap, which holds the cask
 ```
 
