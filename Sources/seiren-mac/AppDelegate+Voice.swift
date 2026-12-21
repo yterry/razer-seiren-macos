@@ -49,15 +49,16 @@ extension AppDelegate {
         submenu.autoenablesItems = false
 
         let fxAvailable = engine.fxAvailable
+        let host = hostFacts()
         // A bundled update or reinstall is offered at the top level of the menu.
-        if engine.fxNeedsReinstall && !DriverInstaller.isBundled {
+        if engine.fxNeedsReinstall && !host.isDriverBundled {
             submenu.addItem(disabledItem(Strings.driverNeedsReinstall))
             submenu.addItem(disabledItem(Strings.voiceRunBuildDriver))
             submenu.addItem(disabledItem(Strings.voiceThenInstallDriver))
         }
 
         if !fxAvailable {
-            if DriverInstaller.isBundled {
+            if host.isDriverBundled {
                 submenu.addItem(driverMenuItem(offeredDriverAction ?? .install))
                 submenu.addItem(disabledItem(Strings.voiceEnablesEQ))
             } else {
@@ -96,7 +97,7 @@ extension AppDelegate {
             submenu.addItem(disabledItem(eqReachCaption()))
         }
 
-        if DriverInstaller.isInstalled {
+        if host.isDriverInstalled {
             submenu.addItem(.separator())
             submenu.addItem(driverMenuItem(.uninstall))
         }

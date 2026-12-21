@@ -6,7 +6,8 @@ import XCTest
 
 /// The status line at the top of the menu and the top-level items that
 /// depend on the engine's state. Every app here runs on `FakeAudioHardware`
-/// with a temporary preferences suite and a fixed login item status.
+/// with a temporary preferences suite, a fixed login item status and fixed
+/// host facts.
 @MainActor
 final class StatusMenuTests: XCTestCase {
     private typealias Device = FakeAudioHardware.Device
@@ -111,8 +112,14 @@ final class StatusMenuTests: XCTestCase {
         var defaults: UserDefaults
     }
 
+    private let streamMix = FakeMixerHardware.Device(id: 30, uid: MonitorEngine.streamMixDeviceUID,
+                                                     name: "Seiren Stream Mix", inputStreams: 1, outputStreams: 1)
+
     /// `preferences` are in the suite before the app's `Settings` reads it.
-    private func makeApp(devices: [Device], preferences: [String: Any] = [:],
+    /// The mixer has its own hardware; without `mixerDevices` it has only Seiren Stream Mix.
+    private func makeApp(devices: [Device], mixerDevices: [FakeMixerHardware.Device]? = nil,
+                         hostFacts: HostFacts = .fixed(installed: "3.0.0"),
+                         preferences: [String: Any] = [:],
                          microphoneAccess: MonitorEngine.MicrophoneAccess = .granted,
                          configure: (FakeAudioHardware) -> Void = { _ in },
                          makeUpdateChecker: (Settings) -> UpdateChecker? = { _ in nil }) throws -> Rig {
@@ -125,16 +132,13 @@ final class StatusMenuTests: XCTestCase {
         let clock = FakeClock()
         let audio = FakeAudioHardware(devices: devices, clock: clock)
         configure(audio)
-        let mixerHardware = FakeMixerHardware(devices: [
-            .init(id: 30, uid: MonitorEngine.streamMixDeviceUID, name: "Seiren Stream Mix",
-                  inputStreams: 1, outputStreams: 1),
-        ], clock: clock)
+        let mixerHardware = FakeMixerHardware(devices: mixerDevices ?? [streamMix], clock: clock)
         let engine = MonitorEngine(microphoneAccess: { microphoneAccess }, hardware: audio, clock: clock)
         let mixer = MixerEngine(hardware: mixerHardware, clock: clock)
         let settings = Settings(defaults)
         let app = AppDelegate(engine: engine, mixer: mixer, settings: settings,
                               requestMicrophoneAccess: { $0() }, launchAtLoginStatus: { .notRegistered },
-                              updateChecker: makeUpdateChecker(settings))
+                              hostFacts: { hostFacts }, updateChecker: makeUpdateChecker(settings))
         addTeardownBlock { @MainActor in
             // The EQ and the gate live in process-wide DSP state.
             engine.setEQEnabled(false)
@@ -268,6 +272,141 @@ final class StatusMenuTests: XCTestCase {
         for mode in [MonitorEngine.Mode.always, .auto, .off] {
             app.applyMode(mode)
             assertModeItems(menuItems(app), checked: mode)
+        }
+    }
+
+    // MARK: Seiren FX driver rows
+
+    /// Seiren FX as drivers before 3.0.0 publish it: apps and the app's own
+    /// output share one device, with no hidden feeder.
+    private let fxWithoutFeeder = Device(id: 20, uid: MonitorEngine.fxDeviceUID, name: "Seiren FX",
+                                         inputStreams: 1, outputStreams: 1)
+    private let mixerFX = FakeMixerHardware.Device(id: 20, uid: MonitorEngine.fxDeviceUID, name: "Seiren FX",
+                                                   inputStreams: 1)
+    private let updateNotice = "A newer Seiren FX comes with this app"
+    private let reinstallNotice = "Seiren FX needs a one-time reinstall"
+
+    private func submenuTitles(_ title: String, in items: [NSMenuItem],
+                               file: StaticString = #filePath, line: UInt = #line) throws -> [String] {
+        try XCTUnwrap(items[index(of: title, in: items, file: file, line: line)].submenu,
+                      file: file, line: line).items.map(\.title)
+    }
+
+    /// The titles of every item in `items` and in their submenus.
+    private func allTitles(_ items: [NSMenuItem]) -> [String] {
+        items.flatMap { [$0.title] + allTitles($0.submenu?.items ?? []) }
+    }
+
+    /// `notice` is a disabled top-level line and the item below it runs `action`.
+    private func assertTopLevel(_ items: [NSMenuItem], shows notice: String, followedBy title: String,
+                                running action: AppDelegate.DriverAction,
+                                file: StaticString = #filePath, line: UInt = #line) throws {
+        let row = try index(of: notice, in: items, file: file, line: line)
+        XCTAssertFalse(items[row].isEnabled, file: file, line: line)
+        XCTAssertEqual(items[row + 1].title, title, file: file, line: line)
+        XCTAssertEqual(items[row + 1].representedObject as? AppDelegate.DriverAction, action, file: file, line: line)
+        XCTAssertTrue(items[row + 1].isEnabled, file: file, line: line)
+    }
+
+    func testANewerBundledDriverIsOfferedAtTheTopLevelAndVoiceOffersUninstall() throws {
+        let app = try makeApp(devices: [seiren, fx, fxFeeder], mixerDevices: [mixerFX, streamMix],
+                              hostFacts: .fixed(bundled: "3.0.1", installed: "3.0.0")).app
+
+        let items = menuItems(app)
+
+        try assertTopLevel(items, shows: updateNotice, followedBy: "Update Seiren FX…", running: .update)
+        XCTAssertTrue(try submenuTitles("Voice", in: items).contains("Uninstall Seiren FX…"))
+    }
+
+    func testADriverWithoutItsFeederIsOfferedAReinstallAtTheTopLevel() throws {
+        let app = try makeApp(devices: [seiren, fxWithoutFeeder], mixerDevices: [mixerFX, streamMix],
+                              hostFacts: .fixed(bundled: "3.0.1", installed: "2.0.0")).app
+
+        let items = menuItems(app)
+
+        try assertTopLevel(items, shows: reinstallNotice, followedBy: "Reinstall Seiren FX…", running: .reinstall)
+        XCTAssertFalse(allTitles(items).contains(updateNotice))
+    }
+
+    func testStreamMixerOffersTheSameReinstallAsTheTopLevel() throws {
+        let app = try makeApp(devices: [seiren, fxWithoutFeeder], mixerDevices: [mixerFX],
+                              hostFacts: .fixed(bundled: "3.0.1", installed: "2.0.0")).app
+
+        let items = menuItems(app)
+
+        try assertTopLevel(items, shows: reinstallNotice, followedBy: "Reinstall Seiren FX…", running: .reinstall)
+        XCTAssertEqual(try submenuTitles("Stream Mixer", in: items),
+                       ["Reinstall Seiren FX…", "Adds the Seiren Stream Mix device"])
+        XCTAssertFalse(allTitles(items).contains("Update Seiren FX…"))
+    }
+
+    func testStreamMixerOffersAnUpdateWhenOnlySeirenStreamMixIsMissing() throws {
+        let app = try makeApp(devices: [seiren, fx, fxFeeder], mixerDevices: [mixerFX],
+                              hostFacts: .fixed(bundled: "3.0.0", installed: "3.0.0")).app
+
+        XCTAssertEqual(try submenuTitles("Stream Mixer", in: menuItems(app)),
+                       ["Update Seiren FX…", "Adds the Seiren Stream Mix device"])
+    }
+
+    func testABundledDriverThatIsNotInstalledIsOfferedInVoiceAndStreamMixer() throws {
+        let app = try makeApp(devices: [seiren], mixerDevices: [], hostFacts: .fixed(bundled: "3.0.0")).app
+
+        let items = menuItems(app)
+
+        XCTAssertEqual(try submenuTitles("Voice", in: items),
+                       ["Install Seiren FX…", "Enables EQ in OBS / Zoom / Discord"])
+        XCTAssertEqual(try submenuTitles("Stream Mixer", in: items).first, "Install Seiren FX…")
+        XCTAssertFalse(allTitles(items).contains("Uninstall Seiren FX…"))
+    }
+
+    func testWithoutABundledOrInstalledDriverVoiceSaysToBuildOneAndOffersNoDriverChange() throws {
+        let app = try makeApp(devices: [seiren], mixerDevices: [], hostFacts: .fixed()).app
+
+        let voice = try voiceItems(app)
+
+        XCTAssertEqual(voice.first?.title, "Build the Seiren FX driver to use EQ")
+        XCTAssertEqual(voice.filter { $0.representedObject is AppDelegate.DriverAction }.map(\.title), [])
+    }
+
+    func testAJacklessSeirenWithoutSeirenFXIsOfferedTheBundledDriver() throws {
+        let app = try makeApp(devices: [mini], mixerDevices: [], hostFacts: .fixed(bundled: "3.0.0")).app
+        app.applyMode(.always)
+        XCTAssertEqual(app.engine.state, .needsFX)
+
+        try assertTopLevel(menuItems(app), shows: "This mic has no headphone jack - it works through Seiren FX",
+                           followedBy: "Install Seiren FX…", running: .install)
+    }
+
+    func testAJacklessSeirenWithoutABundledDriverIsPointedAtTheScript() throws {
+        let app = try makeApp(devices: [mini], mixerDevices: [], hostFacts: .fixed()).app
+        app.applyMode(.always)
+        XCTAssertEqual(app.engine.state, .needsFX)
+
+        let items = menuItems(app)
+
+        let notice = try index(of: "This mic has no headphone jack - it works through Seiren FX", in: items)
+        XCTAssertEqual(items[notice + 1].title, "Install Seiren FX first (scripts/install-driver.sh)")
+        XCTAssertFalse(items[notice + 1].isEnabled)
+    }
+
+    func testACurrentDriverShowsNoUpdateOrReinstallRow() throws {
+        let app = try makeApp(devices: [seiren, fx, fxFeeder], mixerDevices: [mixerFX, streamMix],
+                              hostFacts: .fixed(bundled: "3.0.0", installed: "3.0.0")).app
+
+        let titles = allTitles(menuItems(app))
+
+        XCTAssertTrue(Set(titles).isDisjoint(with: [updateNotice, reinstallNotice, "Update Seiren FX…",
+                                                    "Reinstall Seiren FX…"]), "\(titles)")
+    }
+
+    func testVersionLineNamesTheAppAndTheInstalledDriver() throws {
+        for (installed, line) in [("3.0.0", "Seiren 1.2.3 · Seiren FX 3.0.0"),
+                                  (nil, "Seiren 1.2.3 · Seiren FX not installed")] {
+            let app = try makeApp(devices: [seiren], hostFacts: .fixed(installed: installed)).app
+
+            let titles = menuItems(app).map(\.title)
+
+            XCTAssertEqual(titles.filter { $0.contains(" · Seiren FX ") }, [line])
         }
     }
 

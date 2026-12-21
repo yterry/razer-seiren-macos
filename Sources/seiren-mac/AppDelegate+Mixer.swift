@@ -31,8 +31,8 @@ extension AppDelegate {
         switch mixer.availability {
         case .needsFX, .needsDriverUpdate:
             let updating = mixer.availability == .needsDriverUpdate
-            if DriverInstaller.isBundled {
-                menu.addItem(driverMenuItem(updating ? .update : .install))
+            if hostFacts().isDriverBundled {
+                menu.addItem(driverMenuItem(offeredDriverAction ?? (updating ? .update : .install)))
                 menu.addItem(disabledItem(updating ? Strings.mixerAddsStreamMix : Strings.mixerAddsFXAndStreamMix))
             } else {
                 menu.addItem(disabledItem(Strings.mixerRebuildDriver))

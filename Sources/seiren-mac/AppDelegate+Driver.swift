@@ -7,7 +7,7 @@ extension AppDelegate {
     /// line and puts the install action where the user is already looking.
     func addNeedsFXItems(to menu: NSMenu) {
         menu.addItem(disabledItem(Strings.driverNoHeadphoneJack))
-        if DriverInstaller.isBundled {
+        if hostFacts().isDriverBundled {
             menu.addItem(driverMenuItem(offeredDriverAction ?? .install))
         } else {
             menu.addItem(disabledItem(Strings.driverInstallFirst))
@@ -17,7 +17,7 @@ extension AppDelegate {
     /// Top-level notice when the bundled Seiren FX should replace the installed
     /// one, so a user who never opens Voice still learns about it.
     func addDriverUpdateItems(to menu: NSMenu) {
-        guard DriverInstaller.isBundled, let action = offeredDriverAction, action != .install else { return }
+        guard hostFacts().isDriverBundled, let action = offeredDriverAction, action != .install else { return }
         menu.addItem(disabledItem(action == .reinstall
             ? Strings.driverNeedsReinstall : Strings.driverUpdateAvailable))
         menu.addItem(driverMenuItem(action))
@@ -26,7 +26,7 @@ extension AppDelegate {
     /// The driver change the menu offers for the current state, if any.
     var offeredDriverAction: DriverAction? {
         Self.offeredDriverAction(fxLoaded: engine.fxAvailable, needsReinstall: engine.fxNeedsReinstall,
-                                 updateAvailable: DriverInstaller.updateAvailable)
+                                 updateAvailable: hostFacts().driverUpdateAvailable)
     }
 
     /// A Seiren FX that macOS has not loaded is offered as a first install,

@@ -40,7 +40,7 @@ final class DriverRestartTests: XCTestCase {
         let app = AppDelegate(engine: engine, mixer: mixer, settings: Settings(defaults),
                               requestMicrophoneAccess: { [unowned self] answer in
             if permissionPending { permissionAnswers.append(answer) } else { answer() }
-        }, launchAtLoginStatus: { .notRegistered })
+        }, launchAtLoginStatus: { .notRegistered }, hostFacts: { .fixed(installed: "3.0.0") })
         addTeardownBlock { @MainActor in
             engine.shutdown()
             mixer.shutdown()
@@ -198,10 +198,8 @@ final class DriverRestartTests: XCTestCase {
         app.statusMenu.update()
 
         let shown = allItems(app.statusMenu).filter { $0.action == changeDriver }
-        if DriverInstaller.isInstalled {
-            XCTAssertTrue(shown.contains { $0.representedObject as? AppDelegate.DriverAction == .uninstall },
-                          "Voice offers Uninstall when Seiren FX is installed")
-        }
+        XCTAssertTrue(shown.contains { $0.representedObject as? AppDelegate.DriverAction == .uninstall },
+                      "Voice offers Uninstall when Seiren FX is installed")
         XCTAssertEqual(shown.filter(\.isEnabled).map(\.title), [])
         // Whichever menu shows them: submenus keep `isEnabled`, the top level asks `validateMenuItem`.
         for action in actions {
