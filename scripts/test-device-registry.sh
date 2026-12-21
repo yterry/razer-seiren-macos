@@ -8,7 +8,10 @@ generated=Sources/SeirenKit/DeviceRegistry+Builtins.swift
 fresh=$(mktemp "${TMPDIR:-/tmp}/DeviceRegistry+Builtins.XXXXXX")
 trap 'rm -f "${fresh:?}"' EXIT
 
-bash "$root/scripts/generate-device-registry.sh" "$fresh" > /dev/null
+if ! bash "$root/scripts/generate-device-registry.sh" "$fresh" > /dev/null; then
+  echo "error: scripts/generate-device-registry.sh failed; fix the file, then run: bash scripts/generate-device-registry.sh" >&2
+  exit 1
+fi
 
 if ! diff -u "$root/$generated" "$fresh" >&2; then
   echo "error: $generated does not match devices/*.json; run: bash scripts/generate-device-registry.sh" >&2
