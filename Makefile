@@ -1,11 +1,12 @@
 VERSION ?= 0.0.0-dev
 
-.PHONY: build test app release-unsigned release-signed notarize clean
+.PHONY: build test test-scripts app release-unsigned release-signed notarize clean
 
 build:
 	swift build -c release
 
-test:
+## test-scripts: every check that needs no XCTest, so it runs with only the Command Line Tools.
+test-scripts:
 	bash scripts/test-notarize.sh
 	bash scripts/test-release-checksum.sh
 	bash scripts/test-release-notes.sh
@@ -17,6 +18,9 @@ test:
 	bash scripts/test-driver-scripts.sh
 	bash scripts/test-driver.sh
 	bash scripts/test-device-registry.sh
+	bash scripts/test-makefile.sh
+
+test: test-scripts
 	swift test
 
 ## app: assemble dist/Seiren.app (+ zip + sha256). Ad-hoc signed unless SIGN_ID set.
