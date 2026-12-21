@@ -7,6 +7,7 @@ build:
 
 ## test-scripts: every check that needs no XCTest, so it runs with only the Command Line Tools.
 test-scripts:
+	bash scripts/test-package.sh
 	bash scripts/test-notarize.sh
 	bash scripts/test-release-checksum.sh
 	bash scripts/test-release-notes.sh
