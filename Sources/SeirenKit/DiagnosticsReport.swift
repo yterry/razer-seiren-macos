@@ -32,6 +32,10 @@ public struct DiagnosticsSnapshot {
         public var eqEnabled: Bool
         public var eqPreset: EQPreset
         public var noiseSuppression: MonitorEngine.NoiseSuppression
+        /// In dBFS, one of `MonitorEngine.gateThresholds`.
+        public var gateThreshold: Float
+        /// The saved lighting choice, or nil when none is saved.
+        public var lighting: LightingState?
         /// `MonitorEngine.studioAvailable`: whether the device rate lets Studio Denoise run.
         public var studioAvailable: Bool
         /// Monitor level, 0...1.
@@ -42,13 +46,15 @@ public struct DiagnosticsSnapshot {
         public var launchAtLogin: String
 
         public init(mode: MonitorEngine.Mode, eqEnabled: Bool, eqPreset: EQPreset,
-                    noiseSuppression: MonitorEngine.NoiseSuppression, studioAvailable: Bool,
-                    monitorLevel: Float, autoStandbyEnabled: Bool, updateCheckEnabled: Bool,
-                    launchAtLogin: String) {
+                    noiseSuppression: MonitorEngine.NoiseSuppression, gateThreshold: Float,
+                    lighting: LightingState?, studioAvailable: Bool, monitorLevel: Float,
+                    autoStandbyEnabled: Bool, updateCheckEnabled: Bool, launchAtLogin: String) {
             self.mode = mode
             self.eqEnabled = eqEnabled
             self.eqPreset = eqPreset
             self.noiseSuppression = noiseSuppression
+            self.gateThreshold = gateThreshold
+            self.lighting = lighting
             self.studioAvailable = studioAvailable
             self.monitorLevel = monitorLevel
             self.autoStandbyEnabled = autoStandbyEnabled
@@ -69,13 +75,14 @@ public struct DiagnosticsSnapshot {
         public var route: MonitorEngine.RouteDiagnostics
         /// `MonitorEngine.routeStalls` at the time of the snapshot.
         public var stalls: Int
-        public var recordingBundleIDs: [String]
+        /// `MonitorEngine.recordingBundleIDs`: nil when the engine did not check.
+        public var recordingBundleIDs: [String]?
 
         public init(mode: MonitorEngine.Mode, state: MonitorEngine.State,
                     inputPreference: MonitorEngine.InputPreference, activeSource: MonitorEngine.InputDevice?,
                     routesThroughFX: Bool, fxRouteFailure: Int32?, standbyRunning: Bool,
                     route: MonitorEngine.RouteDiagnostics, stalls: Int,
-                    recordingBundleIDs: [String]) {
+                    recordingBundleIDs: [String]?) {
             self.mode = mode
             self.state = state
             self.inputPreference = inputPreference
@@ -203,6 +210,8 @@ public enum DiagnosticsReport {
                   "  Equalizer: \(onOff(s.eqEnabled))",
                   "  Equalizer preset: \(s.eqPreset.builtIn?.rawValue ?? s.eqPreset.name)",
                   "  Noise suppression: \(s.noiseSuppression.rawValue)",
+                  "  Noise gate room: \(describeRoom(gateThreshold: s.gateThreshold))",
+                  "  Saved lighting: \(s.lighting.map(describe) ?? "not set")",
                   "  Studio Denoise available at current rate: \(yesNo(s.studioAvailable))",
                   "  Monitor level: \(Int((s.monitorLevel * 100).rounded()))%",
                   "  Auto standby allowed: \(yesNo(s.autoStandbyEnabled))",
@@ -226,7 +235,7 @@ public enum DiagnosticsReport {
                   "  Through Seiren FX: \(yesNo(e.routesThroughFX))",
                   "  Seiren FX route failure: \(e.fxRouteFailure.map(CoreAudioCode.errorDescription) ?? "none")",
                   "  Standby running: \(yesNo(e.standbyRunning))",
-                  "  Recording apps: \(e.recordingBundleIDs.isEmpty ? "none" : e.recordingBundleIDs.joined(separator: ", "))",
+                  "  Recording apps: \(describe(recordingBundleIDs: e.recordingBundleIDs))",
                   "  Route: \(r.callbacks) callbacks, \(r.inputBuffers) in / \(r.outputBuffers) out buffers, " +
                       "\(r.monitorBuffers) source outputs, \(Int(r.sampleRate)) Hz, mic peak \(dBFS(r.inputPeak))",
                   "  Stalls: \(e.stalls)",
@@ -259,7 +268,7 @@ public enum DiagnosticsReport {
                       "  Input peaks: \(d.inputPeaks.map(dBFS).joined(separator: ", "))",
                       "  Channel peaks: \(d.channelPeaks.map(dBFS).joined(separator: ", "))",
                       "  Mix output peak: \(dBFS(d.mixOutputPeak))",
-                      "  Taps: \(d.taps.map { "\($0.channelName) (\($0.processCount) processes)" }.joined(separator: ", "))"]
+                      "  Taps: \(d.taps.map(describe).joined(separator: ", "))"]
         }
         lines.append("")
 
@@ -377,6 +386,29 @@ public enum DiagnosticsReport {
     private static func describe(_ state: MixerEngine.State) -> String {
         if case .failed(let code) = state { return "failed, \(CoreAudioCode.errorDescription(code))" }
         return "\(state)"
+    }
+
+    /// The room the Voice menu names for the threshold, such as "noisy (-40 dBFS)".
+    private static func describeRoom(gateThreshold: Float) -> String {
+        let normal = MonitorEngine.defaultGateThreshold
+        let room = gateThreshold < normal ? "quiet" : gateThreshold > normal ? "noisy" : "normal"
+        return "\(room) (\(Int(gateThreshold)) dBFS)"
+    }
+
+    /// Such as "static 00FF00, 80%", or "spectrum, 100%" with no saved color.
+    private static func describe(_ lighting: LightingState) -> String {
+        let color = lighting.color.map { " \($0.hex)" } ?? ""
+        return "\(lighting.effect)\(color), \(lighting.brightnessPercent)%"
+    }
+
+    private static func describe(recordingBundleIDs: [String]?) -> String {
+        guard let recordingBundleIDs else { return "not checked" }
+        return recordingBundleIDs.isEmpty ? "none" : recordingBundleIDs.joined(separator: ", ")
+    }
+
+    private static func describe(_ tap: MixerEngine.Tap) -> String {
+        let processes = "\(tap.processCount) \(tap.processCount == 1 ? "process" : "processes")"
+        return "\(tap.channelName) (\(tap.countsExcludedProcesses ? "all except " : "")\(processes))"
     }
 
     private static func dBFS(_ linear: Float) -> String {
