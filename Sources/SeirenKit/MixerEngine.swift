@@ -50,8 +50,10 @@ public final class MixerEngine {
 
     public struct Tap: Equatable, Sendable {
         public var channelName: String
-        /// Descriptor process count; Desktop audio lists excluded processes.
+        /// How many processes the tap's descriptor lists.
         public var processCount: Int
+        /// True for Desktop audio, whose descriptor lists the processes it leaves out.
+        public var countsExcludedProcesses: Bool
     }
 
     public struct Diagnostics: Equatable, Sendable {
@@ -501,7 +503,9 @@ public final class MixerEngine {
             tapIDs.append(created.id)
             tapList.append([kAudioSubTapUIDKey as String: created.uid,
                             kAudioSubTapDriftCompensationKey as String: 1])
-            tapDiagnostics.append(Tap(channelName: channels[channel].name, processCount: count))
+            let countsExcluded = if case .allExcept = processes { true } else { false }
+            tapDiagnostics.append(Tap(channelName: channels[channel].name, processCount: count,
+                                      countsExcludedProcesses: countsExcluded))
         }
         guard let fxUID = hardware.deviceUID(current.fx),
               let mixUID = hardware.deviceUID(current.mix) else { return kAudioHardwareBadObjectError }

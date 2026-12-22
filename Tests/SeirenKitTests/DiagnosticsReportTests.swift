@@ -15,28 +15,33 @@ final class DiagnosticsReportTests: XCTestCase {
                           fxRouteFailure: Int32? = nil, stalls: Int = 0,
                           savedMode: MonitorEngine.Mode = .auto, engineMode: MonitorEngine.Mode = .auto,
                           engineState: MonitorEngine.State = .running,
-                          mixerState: MixerEngine.State = .off, mixerStalls: Int = 0) -> DiagnosticsSnapshot {
+                          mixerState: MixerEngine.State = .off, mixerStalls: Int = 0,
+                          recordingBundleIDs: [String]? = ["us.zoom.xos"],
+                          taps: [MixerEngine.Tap] = [.init(channelName: "Desktop audio", processCount: 2,
+                                                           countsExcludedProcesses: true)],
+                          gateThreshold: Float = -50,
+                          savedLighting: LightingState? = nil) -> DiagnosticsSnapshot {
         DiagnosticsSnapshot(
             // 2026-12-06 06:03:22 UTC
             date: Date(timeIntervalSince1970: 1_796_537_002), timeZone: TimeZone(secondsFromGMT: 8 * 3600)!,
             versions: .init(app: "1.2.0", macOS: "Version 15.1 (Build 24B83)", architecture: "arm64",
                             installedFX: "1.1.0", bundledFX: "1.2.0", reinstallOffered: false, updateOffered: true),
             settings: .init(mode: savedMode, eqEnabled: true, eqPreset: .podcast, noiseSuppression: .studio,
-                            studioAvailable: false, monitorLevel: 0.7, autoStandbyEnabled: false,
-                            updateCheckEnabled: true, launchAtLogin: "on"),
+                            gateThreshold: gateThreshold, lighting: savedLighting, studioAvailable: false, monitorLevel: 0.7,
+                            autoStandbyEnabled: false, updateCheckEnabled: true, launchAtLogin: "on"),
             engine: .init(mode: engineMode, state: engineState, inputPreference: inputPreference,
                           activeSource: activeSource, routesThroughFX: fxRouteFailure == nil,
                           fxRouteFailure: fxRouteFailure, standbyRunning: false,
                           route: .init(callbacks: 1200, inputBuffers: 2, outputBuffers: 3, monitorBuffers: 1,
                                        inputPeak: 0.5, sampleRate: 48000),
-                          stalls: stalls, recordingBundleIDs: ["us.zoom.xos"]),
+                          stalls: stalls, recordingBundleIDs: recordingBundleIDs),
             devices: devices,
             mixer: .init(enabled: true, availability: .idle, state: mixerState, channelCount: 3,
                          stalls: mixerStalls,
                          diagnostics: .init(callbacks: 10, inputBuffers: 2, outputBuffers: 1,
                                             inputPeaks: [0.5, 0], channelPeaks: [0.25, 0, 0],
                                             mixOutputPeak: 0.5, sampleRate: 48000,
-                                            taps: [.init(channelName: "Desktop audio", processCount: 2)])),
+                                            taps: taps)),
             lighting: .init(attachedModel: "Seiren V3 Pro", deviceConnected: true, lastError: nil),
             microphoneAccess: "authorized", inputMonitoringAccess: "granted", history: history)
     }
@@ -67,6 +72,8 @@ final class DiagnosticsReportTests: XCTestCase {
               Equalizer: on
               Equalizer preset: Podcast
               Noise suppression: studio
+              Noise gate room: normal (-50 dBFS)
+              Saved lighting: not set
               Studio Denoise available at current rate: no
               Monitor level: 70%
               Auto standby allowed: no
@@ -78,10 +85,40 @@ final class DiagnosticsReportTests: XCTestCase {
             """), report)
     }
 
+    func testSettingsSectionNamesTheRoomTheNoiseGateIsSetFor() {
+        for (threshold, room) in [(Float(-60), "quiet (-60 dBFS)"), (-50, "normal (-50 dBFS)"),
+                                  (-40, "noisy (-40 dBFS)")] {
+            let report = DiagnosticsReport.render(snapshot(gateThreshold: threshold))
+            XCTAssertTrue(report.contains("\n  Noise suppression: studio\n  Noise gate room: \(room)\n"), report)
+        }
+    }
+
+    func testSettingsSectionReportsTheSavedLighting() {
+        let green = RGB(0, 255, 0)
+        for (saved, line) in [
+            (nil, "not set"),
+            (LightingState(effect: .static, color: green, brightnessPercent: 80), "static 00FF00, 80%"),
+            (LightingState(effect: .spectrum), "spectrum, 100%"),
+            (LightingState(effect: .spectrum, color: green), "spectrum 00FF00, 100%"),
+        ] as [(LightingState?, String)] {
+            let report = DiagnosticsReport.render(snapshot(savedLighting: saved))
+            XCTAssertTrue(report.contains(" dBFS)\n  Saved lighting: \(line)\n"), report)
+        }
+    }
+
     func testSavedModeAndEngineModeAreBothReportedWhenTheyDiffer() {
         let report = DiagnosticsReport.render(snapshot(savedMode: .auto, engineMode: .off))
         XCTAssertTrue(report.contains("\n  Saved mode: auto\n"), report)
         XCTAssertTrue(report.contains("\nEngine\n  Mode: off\n"), report)
+    }
+
+    func testRecordingAppsLineTellsNoCheckFromNoAppFound() {
+        for (bundleIDs, line) in [(nil, "not checked"), ([], "none"),
+                                  (["us.zoom.xos", "com.obsproject.obs-studio"],
+                                   "us.zoom.xos, com.obsproject.obs-studio")] as [([String]?, String)] {
+            let report = DiagnosticsReport.render(snapshot(recordingBundleIDs: bundleIDs))
+            XCTAssertTrue(report.contains("\n  Recording apps: \(line)\n"), report)
+        }
     }
 
     func testEngineSectionReportsTheSeirenFXRouteFailure() {
@@ -118,6 +155,18 @@ final class DiagnosticsReportTests: XCTestCase {
 
         let running = DiagnosticsReport.render(snapshot(mixerState: .running))
         XCTAssertTrue(running.contains("  Channels: 3\n  Stalls: 0\n  Callbacks: 10,"), running)
+    }
+
+    func testTapsLineSaysWhichCountIsOfExcludedProcesses() {
+        func desktop(_ excluded: Int) -> MixerEngine.Tap {
+            .init(channelName: "Desktop audio", processCount: excluded, countsExcludedProcesses: true)
+        }
+        let spotify = MixerEngine.Tap(channelName: "Spotify", processCount: 1, countsExcludedProcesses: false)
+        let both = DiagnosticsReport.render(snapshot(mixerState: .running, taps: [desktop(3), spotify]))
+        XCTAssertTrue(both.contains("\n  Taps: Desktop audio (all except 3 processes), Spotify (1 process)\n"), both)
+
+        let one = DiagnosticsReport.render(snapshot(mixerState: .running, taps: [desktop(1)]))
+        XCTAssertTrue(one.contains("\n  Taps: Desktop audio (all except 1 process)\n"), one)
     }
 
     func testHistoryHeadingSaysHowManyEventsTheReportLeavesOut() {
@@ -204,7 +253,7 @@ final class DiagnosticsReportTests: XCTestCase {
         let report = DiagnosticsReport.render(snapshot(devices: devices, history: history, mixerState: .running))
         let lines = report.split(separator: "\n", omittingEmptySubsequences: false)
         XCTAssertLessThan(lines.count, 200)
-        XCTAssertTrue(report.contains("  Taps: Desktop audio (2 processes)"))
+        XCTAssertTrue(report.contains("  Taps: Desktop audio (all except 2 processes)"))
         XCTAssertFalse(report.contains("  event 199\n"))
         XCTAssertTrue(report.contains("  event 200\n"))
         XCTAssertTrue(report.contains("  event 299\n"))

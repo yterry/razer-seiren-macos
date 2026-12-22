@@ -82,8 +82,10 @@ final class MixerEngineFakeHardwareTests: XCTestCase {
                                         tapUIDs: tapIDs.map { "fake-tap-\($0)" }))
         XCTAssertEqual(hardware.ioProcs, [aggregate])
         XCTAssertEqual(hardware.runningIOProcs, [aggregate])
-        XCTAssertEqual(mixer.diagnostics.taps, [MixerEngine.Tap(channelName: "Desktop audio", processCount: 3),
-                                                MixerEngine.Tap(channelName: "Spotify", processCount: 1)])
+        XCTAssertEqual(mixer.diagnostics.taps, [
+            MixerEngine.Tap(channelName: "Desktop audio", processCount: 3, countsExcludedProcesses: true),
+            MixerEngine.Tap(channelName: "Spotify", processCount: 1, countsExcludedProcesses: false),
+        ])
     }
 
     func testAppStoppingRecordingDestroysEverything() throws {

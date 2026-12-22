@@ -448,9 +448,10 @@ public final class MonitorEngine {
     /// engine's lifetime. For bug reports only.
     public private(set) var routeStalls = 0
 
-    /// Bundle IDs of the apps the last check found recording from a trigger
-    /// device, which is what Auto decides on. For bug reports only.
-    public private(set) var recordingBundleIDs: [String] = []
+    /// Bundle IDs of the apps the last reconcile found recording from a trigger
+    /// device, which is what Auto decides on, or nil when it did not check: the
+    /// mode did not depend on it, or macOS cannot tell. For bug reports only.
+    public private(set) var recordingBundleIDs: [String]?
 
     public func setEQEnabled(_ on: Bool) {
         guard on != eqEngine.isEnabled else { return }
@@ -480,7 +481,7 @@ public final class MonitorEngine {
 
     /// The gate thresholds offered for a quiet, a normal and a noisy room, in dBFS.
     public static let gateThresholds: [Float] = [-60, -50, -40]
-    public static let defaultGateThreshold: Float = -50
+    nonisolated public static let defaultGateThreshold: Float = -50
 
     /// Gate open/close threshold in dBFS. Speech above this opens the gate;
     /// quiet room noise below it is muted.
@@ -786,7 +787,7 @@ public final class MonitorEngine {
         } else {
             recording = []
         }
-        recordingBundleIDs = recordingProcesses?.map { $0.bundleID ?? "(no bundle id)" } ?? []
+        recordingBundleIDs = recordingProcesses?.map { $0.bundleID ?? "(no bundle id)" }
         let decision = Self.runPolicy(mode: mode, source: source, fxInstalled: fxOutput != nil,
                                       recordingDevices: recording, fxDeviceID: fx,
                                       streamMixDeviceID: streamMix,

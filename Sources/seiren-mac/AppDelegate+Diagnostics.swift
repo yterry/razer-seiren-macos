@@ -23,7 +23,8 @@ extension AppDelegate {
             updateOffered: host.isDriverBundled && offeredDriverAction == .update)
         let saved = DiagnosticsSnapshot.SavedSettings(
             mode: settings.mode, eqEnabled: settings.eqEnabled, eqPreset: settings.eqPreset,
-            noiseSuppression: settings.noiseSuppression, studioAvailable: engine.studioAvailable,
+            noiseSuppression: settings.noiseSuppression, gateThreshold: settings.gateThreshold,
+            lighting: settings.lightingState, studioAvailable: engine.studioAvailable,
             monitorLevel: engine.level, autoStandbyEnabled: settings.autoStandbyEnabled,
             updateCheckEnabled: settings.updateCheckEnabled,
             launchAtLogin: Self.launchAtLoginDescription(

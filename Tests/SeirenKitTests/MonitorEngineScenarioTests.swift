@@ -1338,6 +1338,33 @@ final class MonitorEngineScenarioTests: XCTestCase {
         assertShutdownLeavesNothing(engine, hardware)
     }
 
+    func testRecordingAppsAreNilWheneverTheEngineDidNotCheckForThem() {
+        let hardware = FakeAudioHardware(devices: [seiren], clock: clock)
+        hardware.recorders = [recorder(on: seiren.id)]
+        let engine = makeEngine(on: hardware)
+
+        engine.setMode(.auto)
+        XCTAssertEqual(engine.recordingBundleIDs, ["us.zoom.xos"])
+        // With a Seiren these two modes decide without looking for recorders.
+        engine.setMode(.always)
+        XCTAssertNil(engine.recordingBundleIDs)
+        engine.setMode(.auto)
+        XCTAssertEqual(engine.recordingBundleIDs, ["us.zoom.xos"])
+        engine.setMode(.off)
+        XCTAssertNil(engine.recordingBundleIDs)
+
+        hardware.recorders = []
+        engine.setMode(.auto)
+        XCTAssertEqual(engine.recordingBundleIDs, [], "a check that finds no app is still a check")
+
+        // Before macOS 14 there is no way to check.
+        hardware.recordingProcessesSupported = false
+        engine.retryNow()
+        XCTAssertNil(engine.recordingBundleIDs)
+
+        assertShutdownLeavesNothing(engine, hardware)
+    }
+
     func testRecorderOnStreamMixAloneStartsAutoOnlyWhenStreamMixIsATrigger() throws {
         let streamMix = Device(id: 22, uid: MonitorEngine.streamMixDeviceUID, name: "Seiren Stream Mix",
                                inputStreams: 1)
