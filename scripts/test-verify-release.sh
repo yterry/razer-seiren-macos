@@ -60,7 +60,7 @@ for bundle in Seiren.app SeirenFX.driver; do
 done
 for binary in seiren-mac SeirenFX; do
   for arch in arm64 x86_64; do
-    run_fixture false "slice-$binary-$arch" 1 "$binary is missing architecture $arch"
+    run_fixture false "slice-$binary-$arch" 1 "error: $binary has no $arch slice"
   done
 done
 run_fixture false version 1 'error: expected version 2.0.0, found 1.2.3' 2.0.0
@@ -76,6 +76,12 @@ run_fixture false no-checksum 1 "error: $no_checksum.sha256 is missing" 1.2.3 "$
 bad_checksum=$(make_archive bad-checksum)
 echo "not-a-digest  ${bad_checksum##*/}" > "$bad_checksum.sha256"
 run_fixture false bad-checksum 1 'error: invalid SHA-256 checksum file' 1.2.3 "$bad_checksum"
+
+# The digest is right, but shasum -c looks for the zip under dist/ and fails.
+dist_name=$(make_archive dist-name)
+echo "$(awk '{print $1}' "$dist_name.sha256")  dist/Seiren-1.2.3.zip" > "$dist_name.sha256"
+run_fixture false dist-name 1 \
+  "error: $dist_name.sha256 names dist/Seiren-1.2.3.zip, expected Seiren-1.2.3.zip" 1.2.3 "$dist_name"
 
 # A zip made without --keepParent holds the app's contents but no Seiren.app.
 no_app=$(make_archive no-app)

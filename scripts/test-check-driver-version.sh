@@ -142,6 +142,19 @@ commit "Change something else"
 change SeirenFX.c
 expect fail v1.0.0
 
+# The commit after the release tag keeps the tag off HEAD, where it is ignored.
+released_repo "untracked driver file" 3.0.0
+commit "Change something else"
+change Extra.h
+expect fail v1.0.0 "Driver/SeirenFX/Extra.h (untracked)"
+
+released_repo "ignored driver file" 3.0.0
+echo Extra.h > "$repo/.gitignore"
+commit "Ignore a file name"
+commit "Change something else"
+change Extra.h
+expect pass "is unchanged since v1.0.0"
+
 new_repo "shallow clone source" 3.0.0
 fixture_git tag v1.0.0
 git clone -q --depth 1 "file://$repo" "$fixture/shallow clone"

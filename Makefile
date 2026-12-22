@@ -34,6 +34,7 @@ release-unsigned: app
 
 ## release-signed: Developer ID build. Requires SIGN_ID="Developer ID Application: ...".
 release-signed:
+	$(if $(strip $(SIGN_ID)),,$(error SIGN_ID is required, such as SIGN_ID="Developer ID Application: Name (TEAMID)"))
 	VERSION=$(VERSION) SIGN_ID="$(SIGN_ID)" scripts/package.sh
 
 ## notarize: notarize + staple the signed app (requires a paid Developer ID).
