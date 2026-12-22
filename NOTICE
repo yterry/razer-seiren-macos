@@ -5,7 +5,8 @@ This project bundles third-party source code:
 
 RNNoise  (Sources/RNNoise/)
   Recurrent-neural-network noise suppression.
-  Copyright (c) Jean-Marc Valin, Xiph.Org Foundation, and Mozilla.
+  Copyright (c) Jean-Marc Valin, Amazon, Mozilla, Xiph.Org Foundation,
+  and Mark Borgerding.
   Licensed under the BSD 3-Clause License — see Sources/RNNoise/COPYING.
   Upstream: https://github.com/xiph/rnnoise
   The pre-trained model weights (Sources/RNNoise/src/rnnoise_data.c) are
@@ -14,3 +15,5 @@ RNNoise  (Sources/RNNoise/)
 
 seiren-mac itself is MIT-licensed — see LICENSE. The BSD-3 terms above apply
 only to the files under Sources/RNNoise/.
+
+In Seiren.app these files are in Contents/Resources/Licenses, where RNNoise's COPYING is named RNNoise-COPYING.

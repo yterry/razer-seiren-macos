@@ -10,11 +10,12 @@ trap 'rm -rf "${fixture_dir:?}"' EXIT
 make_archive() {
   local dir="$fixture_dir/$1"
   local app="$dir/Seiren.app" archive="$dir/Seiren-1.2.3.zip"
-  local driver="$app/Contents/Resources/SeirenFX.driver"
-  mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources/en.lproj" "$driver/Contents/MacOS"
+  local driver="$app/Contents/Resources/SeirenFX.driver" licenses="$app/Contents/Resources/Licenses" file
+  mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources/en.lproj" "$driver/Contents/MacOS" "$licenses"
   touch "$app/Contents/MacOS/seiren-mac" "$driver/Contents/MacOS/SeirenFX" \
     "$app/Contents/Resources/en.lproj/Localizable.strings" \
     "$app/Contents/Resources/en.lproj/InfoPlist.strings"
+  for file in LICENSE NOTICE RNNoise-COPYING; do echo "$file text" > "$licenses/$file"; done
   /usr/libexec/PlistBuddy -c 'Add :CFBundleShortVersionString string 1.2.3' "$app/Contents/Info.plist" > /dev/null
   if [[ -n "${2:-}" ]]; then rm -r "${app:?}/$2"; fi
   ditto -c -k --keepParent "$app" "$archive"
@@ -88,5 +89,18 @@ for strings in Localizable.strings InfoPlist.strings; do
   run_fixture false "no-$strings" 1 "error: en.lproj/$strings is missing from the app" 1.2.3 \
     "$(make_archive "no-$strings" "Contents/Resources/en.lproj/$strings")"
 done
+for file in LICENSE NOTICE RNNoise-COPYING; do
+  no_license=$(make_archive "no-$file" "Contents/Resources/Licenses/$file")
+  for signed in true false; do
+    run_fixture "$signed" "no-$file" 1 "error: Licenses/$file is missing from the app" 1.2.3 "$no_license"
+  done
+done
+
+empty_notice=$(make_archive empty-NOTICE)
+: > "${empty_notice%/*}/Seiren.app/Contents/Resources/Licenses/NOTICE"
+ditto -c -k --keepParent "${empty_notice%/*}/Seiren.app" "$empty_notice"
+"$scripts_dir/write-checksum.sh" "$empty_notice" > /dev/null
+run_fixture false empty-NOTICE 1 'error: Licenses/NOTICE is missing from the app' 1.2.3 "$empty_notice"
+
 run_fixture false no-version 1 'error: Info.plist has no CFBundleShortVersionString' 1.2.3 \
   "$(make_archive no-version Contents/Info.plist)"
