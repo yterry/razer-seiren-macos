@@ -107,12 +107,12 @@ extension AppDelegate {
     /// finish can't end the pause while the second restart is under way.
     @objc private func changeDriver(_ sender: NSMenuItem) {
         guard !driverChangeInProgress, let action = sender.representedObject as? DriverAction,
-              Self.runAlert(Self.driverConfirmationAlert(action)) == .alertFirstButtonReturn else { return }
+              showAlert(Self.driverConfirmationAlert(action)) == .alertFirstButtonReturn else { return }
         if action == .uninstall { uninstallDriver() } else { installDriver(action) }
     }
 
     private func installDriver(_ action: DriverAction) {
-        switch DriverInstaller.install() {
+        switch driverInstaller.install() {
         case .cancelled:
             return
         case .failed(let why):
@@ -123,19 +123,19 @@ extension AppDelegate {
             // drops the now-dead IOProc and picks up the new Seiren FX device
             // once macOS has loaded it.
             let resume = pauseAudioForRestart()
-            Task { @MainActor [weak self] in
+            lastDriverChangeTask = Task { @MainActor [weak self] in
                 guard let self else { return }
-                let loaded = await DriverInstaller.waitForDevice { [engine] in
+                let loaded = await DriverInstaller.waitForDevice(deviceLoaded: { [engine] in
                     engine.fxAvailable && !engine.fxNeedsReinstall
-                }
+                }, sleep: sleep)
                 resume()
-                Self.runAlert(loaded ? Self.driverInstalledAlert(action) : Self.driverNotLoadedAlert())
+                _ = showAlert(loaded ? Self.driverInstalledAlert(action) : Self.driverNotLoadedAlert())
             }
         }
     }
 
     private func uninstallDriver() {
-        switch DriverInstaller.uninstall() {
+        switch driverInstaller.uninstall() {
         case .cancelled:
             return
         case .failed(let why):
@@ -144,8 +144,8 @@ extension AppDelegate {
             // Nothing to wait for once the device is gone; give coreaudiod
             // time to come back before re-acquiring.
             let resume = pauseAudioForRestart()
-            Task { @MainActor in
-                try? await Task.sleep(for: DriverInstaller.restartSettle)
+            lastDriverChangeTask = Task { @MainActor [sleep] in
+                await sleep(DriverInstaller.restartSettle)
                 resume()
             }
         }

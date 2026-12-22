@@ -138,7 +138,9 @@ final class StatusMenuTests: XCTestCase {
         let settings = Settings(defaults)
         let app = AppDelegate(engine: engine, mixer: mixer, settings: settings,
                               requestMicrophoneAccess: { $0() }, launchAtLoginStatus: { .notRegistered },
-                              hostFacts: { hostFacts }, updateChecker: makeUpdateChecker(settings))
+                              hostFacts: { hostFacts },
+                              driverInstaller: .unexpected, showAlert: unexpectedAlert, sleep: unexpectedSleep,
+                              updateChecker: makeUpdateChecker(settings))
         addTeardownBlock { @MainActor in
             // The EQ and the gate live in process-wide DSP state.
             engine.setEQEnabled(false)

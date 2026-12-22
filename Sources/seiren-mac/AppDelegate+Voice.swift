@@ -166,7 +166,7 @@ extension AppDelegate {
                 : Strings.voiceCaptionHeardByApps
         }
         if engine.fxRouteFailure != nil { return Strings.voiceCaptionFXFailed }
-        return engine.mode == .off
+        return settings.mode == .off
             ? Strings.voiceCaptionTurnOnMonitoring
             : Strings.voiceCaptionAppliesWhenActive
     }

@@ -1,4 +1,5 @@
 import XCTest
+@testable import SeirenKit
 @testable import seiren_mac
 
 @MainActor
@@ -28,6 +29,29 @@ final class DriverInstallerTests: XCTestCase {
                                                          sleep: { slept += $0 })
         XCTAssertFalse(loaded)
         XCTAssertEqual(slept, .seconds(10))
+    }
+
+    func testEachWayAnInstallEndsGivesItsCaseAndText() {
+        struct OtherError: LocalizedError {
+            var errorDescription: String? { "The disk is full." }
+        }
+        typealias Failure = DriverInstallation.Failure
+        func result(throwing error: any Error) -> DriverInstaller.Result {
+            DriverInstaller.result { throw error }
+        }
+        XCTAssertEqual(DriverInstaller.result {}, .ok)
+        XCTAssertEqual(result(throwing: Failure.cancelled), .cancelled)
+        XCTAssertEqual(result(throwing: Failure.invalidAppSignature),
+                       .failed("The Seiren app's signature couldn't be verified. "
+                               + "Download a fresh copy of Seiren and try again."))
+        XCTAssertEqual(result(throwing: Failure.invalidDriverSignature),
+                       .failed("The bundled Seiren FX driver's signature could not be verified for this copy of "
+                               + "Seiren. Download a fresh copy of Seiren and try again."))
+        XCTAssertEqual(result(throwing: Failure.scriptFailed(status: 64, message: "mv: Permission denied")),
+                       .failed("mv: Permission denied"))
+        XCTAssertEqual(result(throwing: Failure.scriptFailed(status: 64, message: "")),
+                       .failed("Installation failed (exit 64)."))
+        XCTAssertEqual(result(throwing: OtherError()), .failed("The disk is full."))
     }
 
     func testAnUpdateIsOfferedOnlyWhenTheBundledDriverIsNewerOrTheInstalledVersionIsUnreadable() {
