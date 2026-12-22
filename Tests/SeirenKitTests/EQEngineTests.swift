@@ -140,7 +140,12 @@ final class EQEngineTests: XCTestCase {
     /// The published sections applied to `x` in Float with no limiter.
     private func eqOnly(_ x: [Float], sections: [Float]) -> [Float] {
         var z = [Float](repeating: 0, count: sections.count / 5 * 2)
-        return x.map { input in
+        return eqOnly(x, sections: sections, history: &z)
+    }
+
+    /// The same, continuing from the filter history `z` and leaving it updated.
+    private func eqOnly(_ x: [Float], sections: [Float], history z: inout [Float]) -> [Float] {
+        x.map { input in
             var s = input
             for i in 0..<(sections.count / 5) {
                 let c = Array(sections[(i * 5)..<(i * 5 + 5)])
@@ -317,6 +322,63 @@ final class EQEngineTests: XCTestCase {
         processMono(&impulse, bank: 1)
         processMono(&tail, bank: 1)
         XCTAssertEqual(impulse + tail, continuous)
+    }
+
+    @MainActor
+    func testReturningToAPresetWithMoreBandsStartsItsExtraBandsSilent() {
+        XCTAssertLessThan(EQCoefficients.sections(.podcast, sampleRate: fs).count,
+                          EQCoefficients.sections(.broadcast, sampleRate: fs).count)
+        let eq = EQEngine()
+        eq.setPreset(.broadcast)
+        eq.setEnabled(true)
+        for bank: Int32 in [0, 1] {
+            var tone = sine(1000, amplitude: 0.5, count: 500)
+            processMono(&tone, bank: bank)
+            XCTAssertTrue(tone.contains { $0 != 0 })
+        }
+
+        eq.setPreset(.podcast)
+        let silence = [Float](repeating: 0, count: 512)
+        for bank: Int32 in [0, 1] {
+            var block = silence, blocks = 0
+            repeat {
+                block = silence
+                processMono(&block, bank: bank)
+                blocks += 1
+            } while block != silence && blocks < 1000
+            XCTAssertEqual(block, silence, "Podcast settles to silence in bank \(bank)")
+        }
+
+        eq.setPreset(.broadcast)
+        for bank: Int32 in [0, 1] {
+            var resumed = [Float](repeating: 0, count: 8)
+            processMono(&resumed, bank: bank)
+            XCTAssertEqual(resumed, [Float](repeating: 0, count: 8), "stale history in bank \(bank)")
+        }
+    }
+
+    func testSwitchingBetweenPresetsOfEqualLengthKeepsFilterHistory() {
+        let studio = EQCoefficients.sections(.studio, sampleRate: fs)
+        let broadcast = EQCoefficients.sections(.broadcast, sampleRate: fs)
+        XCTAssertEqual(studio.count, broadcast.count)
+        // The switch falls on a peak of the tone. Short blocks keep the rounding
+        // differences between fused and separate multiply-adds from adding up.
+        let input = sine(1000, amplitude: 0.1, count: 264)
+        let before = Array(input[..<132]), after = Array(input[132...])
+        var history = [Float](repeating: 0, count: studio.count / 5 * 2)
+        let expected = eqOnly(before, sections: studio, history: &history)
+            + eqOnly(after, sections: broadcast, history: &history)
+
+        for bank: Int32 in [0, 1] {
+            publish(studio)
+            seiren_dsp_reset()
+            var first = before, second = after
+            processMono(&first, bank: bank)
+            publish(broadcast)
+            processMono(&second, bank: bank)
+            let error = zip(first + second, expected).map { abs($0 - $1) }.max()!
+            XCTAssertLessThanOrEqual(error, 0.00001, "bank \(bank)")
+        }
     }
 
     // MARK: Noise gate

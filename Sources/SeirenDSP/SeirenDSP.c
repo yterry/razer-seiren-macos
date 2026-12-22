@@ -72,9 +72,13 @@ static rt_handoff g_eq;
 
 // Per-channel, per-section biquad state (Direct Form II Transposed): z1, z2.
 // Owned exclusively by the RT thread, which zeroes it when it adopts an EQ bypass
+// and zeroes the unused sections when it adopts an EQ with fewer of them
 // (seiren_dsp_reset also zeroes it, between IO cycles). Fixed storage ⇒ no
 // allocation on the audio thread.
 static float g_z[SEIREN_DSP_MAX_CHANNELS][SEIREN_DSP_MAX_SECTIONS][2];
+// Audio thread only: sections in the EQ it last adopted, 0 for a bypass. Kept
+// here because the publisher may free the replaced block once it is handed back.
+static int g_eq_sections = 0;
 
 // Anything with magnitude below this in the EQ filter state or the gate's
 // envelope and gain is flushed to zero to dodge subnormal-float CPU spikes
@@ -338,9 +342,17 @@ static void reset_eq_state(void)
 
 static const eq_block *adopt_eq(void)
 {
-    const int was_active = g_eq.current != NULL;
-    if (handoff_adopt(&g_eq) && was_active && g_eq.current == NULL) reset_eq_state();
-    return g_eq.current;
+    if (!handoff_adopt(&g_eq)) return g_eq.current;
+    const eq_block *b = g_eq.current;
+    const int sections = b != NULL ? b->nSections : 0;
+    if (sections == 0 && g_eq_sections > 0) reset_eq_state();
+    // Sections the new EQ does not run would keep their history and add it to
+    // the output, as a click, when a longer EQ uses them again.
+    for (int c = 0; c < SEIREN_DSP_MAX_CHANNELS; c++) {
+        for (int i = sections; i < g_eq_sections; i++) g_z[c][i][0] = g_z[c][i][1] = 0;
+    }
+    g_eq_sections = sections;
+    return b;
 }
 
 void seiren_dsp_process(float *interleaved, int frames, int channels)
