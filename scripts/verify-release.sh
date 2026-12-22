@@ -21,6 +21,9 @@ echo "==> checking ${ZIP}.sha256"
 [[ -f "${ZIP}.sha256" ]] || fail "${ZIP}.sha256 is missing"
 EXPECTED_SHA="$(awk '{print $1}' "${ZIP}.sha256")"
 [[ "${EXPECTED_SHA}" =~ ^[0-9a-f]{64}$ ]] || fail "invalid SHA-256 checksum file"
+# Users run shasum -c next to the zip, so the file must name it without a directory.
+NAMED_ZIP="$(awk '{print $2}' "${ZIP}.sha256")"
+[[ "${NAMED_ZIP}" == "${ZIP##*/}" ]] || fail "${ZIP}.sha256 names ${NAMED_ZIP}, expected ${ZIP##*/}"
 ACTUAL_SHA="$(shasum -a 256 "${ZIP}" | awk '{print $1}')"
 [[ "${ACTUAL_SHA}" == "${EXPECTED_SHA}" ]] || fail "archive checksum does not match"
 
@@ -40,8 +43,9 @@ codesign --verify --deep --strict --verbose=2 "${DRIVER}"
 
 echo "==> checking universal binaries and app version"
 for ARCH in arm64 x86_64; do
-  lipo "${APP}/Contents/MacOS/seiren-mac" -verify_arch "${ARCH}"
-  lipo "${DRIVER}/Contents/MacOS/SeirenFX" -verify_arch "${ARCH}"
+  for BINARY in "${APP}/Contents/MacOS/seiren-mac" "${DRIVER}/Contents/MacOS/SeirenFX"; do
+    lipo "${BINARY}" -verify_arch "${ARCH}" || fail "${BINARY##*/} has no ${ARCH} slice"
+  done
 done
 for STRINGS in Localizable.strings InfoPlist.strings; do
   [[ -f "${APP}/Contents/Resources/en.lproj/${STRINGS}" ]] \

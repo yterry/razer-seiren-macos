@@ -7,8 +7,9 @@
 # The app offers a driver update only when the bundled CFBundleShortVersionString
 # is higher than the installed one, so a driver change without a higher version
 # never reaches users who already have Seiren FX. The working tree, committed or
-# not, is compared with the latest release tag reachable from HEAD. A tag on HEAD
-# itself is ignored, so a release is compared with the one before it.
+# not, is compared with the latest release tag reachable from HEAD. A new file
+# counts even before git tracks it, unless git ignores it. A tag on HEAD itself
+# is ignored, so a release is compared with the one before it.
 set -euo pipefail
 
 repo=${1:-$(cd "$(dirname "$0")/.." && pwd)}
@@ -34,7 +35,9 @@ if [[ -z "$tag" ]]; then
   exit 0
 fi
 
-changed=$(git -C "$repo" diff --name-only "$tag" -- Driver/SeirenFX ':!Driver/SeirenFX/Tests.c')
+files=(Driver/SeirenFX ':!Driver/SeirenFX/Tests.c')
+changed=$(git -C "$repo" diff --name-only "$tag" -- "${files[@]}" &&
+  git -C "$repo" ls-files --others --exclude-standard -- "${files[@]}" | sed 's/$/ (untracked)/')
 if [[ -z "$changed" ]]; then
   echo "Seiren FX $version is unchanged since $tag."
   exit 0

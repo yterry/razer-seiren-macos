@@ -6,8 +6,6 @@ set -eu
 binary=${1##*/}
 shift 2
 for arch in "$@"; do
-  if [[ "$SCENARIO" == "slice-$binary-$arch" ]]; then
-    echo "$binary is missing architecture $arch" >&2
-    exit 1
-  fi
+  # The real lipo prints nothing when an architecture is missing.
+  if [[ "$SCENARIO" == "slice-$binary-$arch" ]]; then exit 1; fi
 done
