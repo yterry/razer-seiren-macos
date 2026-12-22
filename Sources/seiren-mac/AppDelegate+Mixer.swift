@@ -86,7 +86,7 @@ extension AppDelegate {
         remove.isHidden = appChannels.isEmpty
         menu.addItem(remove)
         menu.addItem(.separator())
-        for item in Self.mixerStateItems(state: mixer.state, voiceOff: engine.mode == .off, target: self) {
+        for item in Self.mixerStateItems(state: mixer.state, voiceOff: settings.mode == .off, target: self) {
             menu.addItem(item)
         }
     }

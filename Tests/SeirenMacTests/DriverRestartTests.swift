@@ -10,6 +10,10 @@ import XCTest
 final class DriverRestartTests: XCTestCase {
     private let seiren = FakeAudioHardware.Device(id: 10, uid: "seiren-uid", name: "Razer Seiren V3 Pro",
                                                   inputStreams: 1, outputStreams: 1)
+    private let fx = FakeAudioHardware.Device(id: 20, uid: MonitorEngine.fxDeviceUID, name: "Seiren FX",
+                                              inputStreams: 1)
+    private let fxFeeder = FakeAudioHardware.Device(id: 21, uid: MonitorEngine.fxFeederUID, name: "Seiren FX Feeder",
+                                                    outputStreams: 1, isHidden: true)
     private var clock: FakeClock!
     private var audio: FakeAudioHardware!
     private var permissionAnswers: [@MainActor () -> Void] = []
@@ -22,6 +26,14 @@ final class DriverRestartTests: XCTestCase {
         audio = FakeAudioHardware(devices: [seiren], clock: clock)
         permissionAnswers = []
         permissionPending = false
+    }
+
+    override func tearDown() async throws {
+        // Starting a route sets the globals the RT procs read; restore the
+        // defaults other tests assume.
+        gMonitorEnabled = true
+        gMonitorOutBuffers = 1
+        try await super.tearDown()
     }
 
     private func makeApp() throws -> AppDelegate {
@@ -40,7 +52,8 @@ final class DriverRestartTests: XCTestCase {
         let app = AppDelegate(engine: engine, mixer: mixer, settings: Settings(defaults),
                               requestMicrophoneAccess: { [unowned self] answer in
             if permissionPending { permissionAnswers.append(answer) } else { answer() }
-        }, launchAtLoginStatus: { .notRegistered }, hostFacts: { .fixed(installed: "3.0.0") })
+        }, launchAtLoginStatus: { .notRegistered }, hostFacts: { .fixed(installed: "3.0.0") },
+           driverInstaller: .unexpected, showAlert: unexpectedAlert, sleep: unexpectedSleep)
         addTeardownBlock { @MainActor in
             engine.shutdown()
             mixer.shutdown()
@@ -190,6 +203,49 @@ final class DriverRestartTests: XCTestCase {
             XCTAssertEqual(app.statusMenu.items.first?.title, after, "\(mode)")
             XCTAssertEqual(statusButtonText(app), [after, after], "\(mode)")
         }
+    }
+
+    func testVoiceAndStreamMixerDescribeTheSavedModeDuringTheWait() throws {
+        let voiceSilent = "Voice is silent while monitoring is Off"
+        let turnOnMonitoring = "Turn monitoring on to apply the EQ"
+        let appliesOnceActive = "Applies once monitoring is active"
+        let expected: [MonitorEngine.Mode: [String]] = [
+            .off: [turnOnMonitoring, voiceSilent],
+            .always: [appliesOnceActive],
+            .auto: [appliesOnceActive],
+        ]
+        audio.devices += [fx, fxFeeder]
+        for mode in [MonitorEngine.Mode.off, .always, .auto] {
+            let app = try makeApp()
+            app.applyMode(mode)
+            app.toggleMixer()
+            let resume = app.pauseAudioForRestart()
+
+            XCTAssertEqual(app.statusMenu.items.first?.title, restarting, "\(mode)")
+            XCTAssertEqual(allItems(app.statusMenu).map(\.title)
+                .filter { [voiceSilent, turnOnMonitoring, appliesOnceActive].contains($0) },
+                           expected[mode], "\(mode)")
+
+            resume()
+        }
+    }
+
+    func testTheOpenStreamMixerSubmenuFollowsTheSavedModeDuringTheWait() async throws {
+        let app = try makeApp()
+        app.applyMode(.always)
+        app.toggleMixer()
+        let resume = app.pauseAudioForRestart()
+        defer { resume() }
+        app.menuWillOpen(app.statusMenu)
+        let submenu = try XCTUnwrap(app.mixerMenu)
+        XCTAssertFalse(submenu.items.contains { $0.title == "Voice is silent while monitoring is Off" })
+
+        app.applyMode(.off)
+        app.mixerEngineDidChange(app.mixer)
+        await Task { @MainActor in }.value
+
+        XCTAssertTrue(app.mixerMenu === submenu, "the open menu keeps its items")
+        XCTAssertTrue(submenu.items.contains { $0.title == "Voice is silent while monitoring is Off" })
     }
 
     func testDriverItemsAreDisabledUntilTheChangeEnds() throws {

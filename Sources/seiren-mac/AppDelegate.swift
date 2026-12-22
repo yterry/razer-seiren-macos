@@ -26,6 +26,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, MonitorEngineDelegate,
     /// While true, mode and mixer choices are only saved; the engines get
     /// them when the driver change ends.
     var driverChangeInProgress = false
+    /// The latest wait for coreaudiod after a driver change, for tests to await.
+    var lastDriverChangeTask: Task<Void, Never>?
     /// `SEIREN_DEVICE_MATCH` lets a developer point the app at another input
     /// device (e.g. an input-only USB codec standing in for a jack-less Seiren)
     /// to exercise the menu without the hardware. Not a user setting.
@@ -36,6 +38,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, MonitorEngineDelegate,
     private let requestMicrophoneAccess: @MainActor (@escaping @MainActor () -> Void) -> Void
     let launchAtLoginStatus: @MainActor () -> SMAppService.Status
     let hostFacts: @MainActor () -> HostFacts
+    let driverInstaller: DriverInstaller.Actions
+    let showAlert: @MainActor (NSAlert) -> NSApplication.ModalResponse
+    let sleep: @MainActor (Duration) async -> Void
     private let updateChecker: UpdateChecker
     var levelSlider: NSSlider?
     var mixerMenu: NSMenu?
@@ -58,19 +63,23 @@ final class AppDelegate: NSObject, NSApplicationDelegate, MonitorEngineDelegate,
 
     var mixerMenuState: MixerMenuState {
         MixerMenuState(enabled: mixer.isEnabled, availability: mixer.availability,
-                       state: mixer.state, sources: mixer.channels.map(\.source), voiceOff: engine.mode == .off)
+                       state: mixer.state, sources: mixer.channels.map(\.source), voiceOff: settings.mode == .off)
     }
 
     // MARK: - Lifecycle
 
     /// Tests pass engines on fake hardware, their own settings, a
     /// permission request that never reaches macOS, a fixed login item status,
-    /// fixed host facts and, to test the update check, a checker with a fake
-    /// request.
+    /// fixed host facts, a driver installer that changes nothing, a dialog
+    /// answer, a sleep that returns at once and, to test the update check, a
+    /// checker with a fake request.
     init(engine: MonitorEngine, mixer: MixerEngine, settings: Settings,
          requestMicrophoneAccess: @escaping @MainActor (@escaping @MainActor () -> Void) -> Void,
          launchAtLoginStatus: @escaping @MainActor () -> SMAppService.Status,
          hostFacts: @escaping @MainActor () -> HostFacts,
+         driverInstaller: DriverInstaller.Actions,
+         showAlert: @escaping @MainActor (NSAlert) -> NSApplication.ModalResponse,
+         sleep: @escaping @MainActor (Duration) async -> Void,
          updateChecker: UpdateChecker? = nil) {
         self.engine = engine
         self.mixer = mixer
@@ -78,6 +87,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, MonitorEngineDelegate,
         self.requestMicrophoneAccess = requestMicrophoneAccess
         self.launchAtLoginStatus = launchAtLoginStatus
         self.hostFacts = hostFacts
+        self.driverInstaller = driverInstaller
+        self.showAlert = showAlert
+        self.sleep = sleep
         self.updateChecker = updateChecker ?? UpdateChecker(settings: settings, runningVersion: hostFacts().appVersion)
         super.init()
     }
@@ -96,7 +108,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, MonitorEngineDelegate,
         self.init(engine: engine, mixer: MixerEngine(), settings: Settings(),
                   requestMicrophoneAccess: { AppDelegate.requestMicrophoneAccessThen($0) },
                   launchAtLoginStatus: { SMAppService.mainApp.status },
-                  hostFacts: { HostFacts.current() })
+                  hostFacts: { HostFacts.current() },
+                  driverInstaller: .init(install: DriverInstaller.install, uninstall: DriverInstaller.uninstall),
+                  showAlert: { AppDelegate.runAlert($0) },
+                  sleep: { try? await Task.sleep(for: $0) })
     }
 
     func applicationDidFinishLaunching(_ notification: Notification) {
@@ -584,7 +599,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, MonitorEngineDelegate,
         alert.messageText = Strings.errorTitle
         alert.informativeText = message
         alert.alertStyle = .warning
-        Self.runAlert(alert)
+        _ = showAlert(alert)
     }
 
     /// Brings the app forward, then runs `alert`. The app has no Dock icon, so

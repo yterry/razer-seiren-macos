@@ -42,10 +42,16 @@ enum DriverInstaller {
         return info["CFBundleShortVersionString"] as? String
     }
 
-    enum Result {
+    enum Result: Equatable {
         case ok
         case cancelled
         case failed(String)
+    }
+
+    /// The two calls the menu makes. Tests pass ones that change nothing.
+    struct Actions {
+        var install: @MainActor () -> Result
+        var uninstall: @MainActor () -> Result
     }
 
     /// Copy the bundled driver into the HAL directory (root-owned) and restart
@@ -75,7 +81,7 @@ enum DriverInstaller {
     /// `interval` until it returns true (true) or `timeout` has passed (false).
     static func waitForDevice(timeout: Duration = .seconds(10), interval: Duration = .milliseconds(250),
                               deviceLoaded: () -> Bool,
-                              sleep: (Duration) async -> Void = { try? await Task.sleep(for: $0) }) async -> Bool {
+                              sleep: @MainActor (Duration) async -> Void) async -> Bool {
         await sleep(restartSettle)
         var waited = restartSettle
         while true {
@@ -86,7 +92,8 @@ enum DriverInstaller {
         }
     }
 
-    private static func result(_ operation: () throws -> Void) -> Result {
+    /// Turns each way `operation` can fail into the text the user reads.
+    static func result(_ operation: () throws -> Void) -> Result {
         do {
             try operation()
             return .ok
