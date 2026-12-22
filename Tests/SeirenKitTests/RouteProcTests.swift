@@ -67,6 +67,13 @@ final class RouteProcTests: XCTestCase {
                            outputs.unsafeMutablePointer, &ts, nil)
     }
 
+    private func runDirectMonitor(inputs: UnsafeMutableAudioBufferListPointer,
+                                  outputs: UnsafeMutableAudioBufferListPointer) -> OSStatus {
+        var ts = AudioTimeStamp()
+        return monitorIOProc(0, &ts, inputs.unsafePointer, &ts,
+                             outputs.unsafeMutablePointer, &ts, nil)
+    }
+
     func testJackLessMicSendsBroadcastAtUnityToBufferZero() {
         // V3 Mini layout: the Seiren contributes no output stream, so the
         // only output buffer is Seiren FX and must carry the unity broadcast -
@@ -148,6 +155,7 @@ final class RouteProcTests: XCTestCase {
         let clock = FakeClock()
         let engine = MonitorEngine(hardware: FakeAudioHardware(clock: clock), clock: clock)
         defer { engine.shutdown() }
+        seiren_route_reset_diagnostics()
         gMonitorOutBuffers = 0
         let inputs = bufferList(count: 2, frames: 16, fill: 0.5)   // mic + FX's own input
         let outputs = bufferList(count: 1, frames: 16, fill: 0)
@@ -160,7 +168,7 @@ final class RouteProcTests: XCTestCase {
         XCTAssertEqual(d.inputBuffers, 2)
         XCTAssertEqual(d.outputBuffers, 1)
         XCTAssertEqual(d.monitorBuffers, 0)
-        XCTAssertGreaterThanOrEqual(d.inputPeak, 0.5, "peak tracks |raw mic| (never below this run's 0.5)")
+        XCTAssertEqual(d.inputPeak, 0.5, "peak tracks |raw mic|")
     }
 
     func testBroadcastPeakMeasuresFXAfterEQAndResetsBetweenReads() {
@@ -318,6 +326,13 @@ final class RouteProcTests: XCTestCase {
         XCTAssertEqual(seiren_route_first_input_time(), first)
     }
 
+    /// Samples that are not audio: not finite, or more than 12 dB above full scale.
+    private let badSamples: [Float] = [
+        .nan, .infinity, -.infinity,
+        .greatestFiniteMagnitude, -.greatestFiniteMagnitude, 1e20, -1e20, 100, -100,
+        Float(4).nextUp, -Float(4).nextUp,
+    ]
+
     /// Runs a callback of silence holding one `bad` sample, then a callback of
     /// 0.25, through the Broadcast EQ, and returns both callbacks' outputs.
     private func runBadSampleThenSpeech(_ bad: Float, gate: Bool)
@@ -350,7 +365,7 @@ final class RouteProcTests: XCTestCase {
             // The preset's high-pass lets through only the start of a constant
             // input; a closed gate would leave Seiren FX at exactly zero.
             XCTAssertGreaterThan(clean.second[1].map(abs).max()!, 0.01, "gate \(gate): speech reaches Seiren FX")
-            for bad: Float in [.nan, .infinity, -.infinity] {
+            for bad in badSamples {
                 let label = "\(bad), gate \(gate)"
                 let hit = runBadSampleThenSpeech(bad, gate: gate)
                 for buffer in hit.first + hit.second {
@@ -372,13 +387,34 @@ final class RouteProcTests: XCTestCase {
         engine.level = 0.5
         let inputs = bufferList(count: 1, frames: 4, fill: 0.5)
         let mic = inputs[0].mData!.assumingMemoryBound(to: Float.self)
-        mic[1] = .nan
-        mic[3] = .infinity
         let outputs = bufferList(count: 1, frames: 4, fill: 0.9)
-        var ts = AudioTimeStamp()
-        XCTAssertEqual(monitorIOProc(0, &ts, inputs.unsafePointer, &ts,
-                                     outputs.unsafeMutablePointer, &ts, nil), noErr)
-        XCTAssertEqual(samples(outputs, 0, frames: 4), [0.25, 0, 0.25, 0])
+        for bad in badSamples {
+            mic[1] = bad
+            mic[3] = bad
+            XCTAssertEqual(runDirectMonitor(inputs: inputs, outputs: outputs), noErr)
+            XCTAssertEqual(samples(outputs, 0, frames: 4), [0.25, 0, 0.25, 0], "\(bad)")
+        }
+    }
+
+    func testSamplesTwelveDecibelsAboveFullScalePassThroughBothProcs() {
+        let clock = FakeClock()
+        let engine = MonitorEngine(hardware: FakeAudioHardware(clock: clock), clock: clock)
+        defer { engine.shutdown() }
+        engine.level = 0.5
+        gMonitorOutBuffers = 1
+        let inputs = bufferList(count: 1, frames: 4, fill: 4)
+        let mic = inputs[0].mData!.assumingMemoryBound(to: Float.self)
+        mic[1] = -4
+        mic[3] = -4
+
+        let routed = bufferList(count: 2, frames: 4, fill: 0)
+        XCTAssertEqual(run(inputs: inputs, outputs: routed), noErr)
+        XCTAssertEqual(samples(routed, 0, frames: 4), [2, -2, 2, -2], "headphones on the Seiren FX route")
+        XCTAssertEqual(samples(routed, 1, frames: 4), [4, -4, 4, -4], "Seiren FX")
+
+        let direct = bufferList(count: 1, frames: 4, fill: 0)
+        XCTAssertEqual(runDirectMonitor(inputs: inputs, outputs: direct), noErr)
+        XCTAssertEqual(samples(direct, 0, frames: 4), [2, -2, 2, -2], "headphones on the direct monitor")
     }
 
     func testStandbyZeroesEveryOutputBufferWithoutReadingInput() {

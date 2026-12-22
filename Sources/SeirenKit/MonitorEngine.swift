@@ -57,11 +57,11 @@ nonisolated(unsafe) let standbyIOProc: AudioDeviceIOProc = {
     return noErr
 }
 
-/// A microphone sample, or zero if it is NaN or infinite: the magnitude of
-/// either is not below infinity. Bare comparisons, so it is safe on the audio
-/// thread.
+/// A microphone sample, or zero if it is NaN, infinite or too large to be
+/// audio: a magnitude above 4.0, which is 12 dB above full scale. A NaN fails
+/// the comparison too. Bare comparisons, so it is safe on the audio thread.
 @inline(__always) private func finiteOrZero(_ sample: Float) -> Float {
-    (sample < 0 ? -sample : sample) < .infinity ? sample : 0
+    (sample < 0 ? -sample : sample) <= 4 ? sample : 0
 }
 
 /// The RT callback: fan input channel 0 to every output channel, scaled by the
@@ -159,8 +159,9 @@ nonisolated(unsafe) let routeIOProc: AudioDeviceIOProc = {
 
     // Shared front of the chain: mic channel 0 → gate (gate is zero-latency).
     // The raw-input peak is tracked here, before any processing, so the probe
-    // can tell "mic is silent / muted" from "gate closed". A NaN or infinite
-    // sample enters as silence, so it cannot stick in the gate or EQ state.
+    // can tell "mic is silent / muted" from "gate closed". A NaN, infinite or
+    // oversized sample enters as silence, so it cannot stick in the gate or EQ
+    // state.
     var peak: Float = 0
     var f = 0
     while f < frames {
