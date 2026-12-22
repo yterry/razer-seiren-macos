@@ -45,6 +45,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, MonitorEngineDelegate,
     var levelSlider: NSSlider?
     var mixerMenu: NSMenu?
     var mixerRows: [MixerChannelView] = []
+    /// The items from `mixerStateItems` that the Stream Mixer menu shows.
+    var shownMixerStateItems: [NSMenuItem] = []
     var displayedMixerState: MixerMenuState?
     // Who is at the Mac, for Auto's standby (see applicationDidFinishLaunching).
     private var screensAsleep = false
@@ -59,6 +61,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, MonitorEngineDelegate,
         var state: MixerEngine.State
         var sources: [MixerEngine.Source]
         var voiceOff: Bool
+
+        /// Whether both states show the same items above the state lines.
+        func hasSameControls(as other: Self) -> Bool {
+            enabled == other.enabled && availability == other.availability && sources == other.sources
+        }
     }
 
     var mixerMenuState: MixerMenuState {
@@ -202,15 +209,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, MonitorEngineDelegate,
     nonisolated func mixerEngineDidChange(_ mixer: MixerEngine) {
         Task { @MainActor in
             self.engine.includeStreamMixInTriggers = mixer.isEnabled
-            if self.displayedMixerState == self.mixerMenuState {
-                for row in self.mixerRows {
-                    if let channel = mixer.channels.first(where: { $0.source == row.channel.source }) {
-                        row.update(channel)
-                    }
-                }
-            } else if let menu = self.mixerMenu {
-                self.populateMixerMenu(menu)
-            }
+            self.updateMixerMenu()
         }
     }
 
