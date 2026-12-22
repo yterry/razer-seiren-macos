@@ -24,9 +24,43 @@ extension AppDelegate {
         return item
     }
 
+    /// The menu can be open with a slider held, so its items stay while they
+    /// are still right, and only the lines about the mixer's state change.
+    func updateMixerMenu() {
+        guard let menu = mixerMenu, let displayed = displayedMixerState else { return }
+        let current = mixerMenuState
+        guard displayed.hasSameControls(as: current) else {
+            populateMixerMenu(menu)
+            return
+        }
+        for row in mixerRows {
+            if let channel = mixer.channels.first(where: { $0.source == row.channel.source }) {
+                row.update(channel)
+            }
+        }
+        if displayed != current {
+            displayedMixerState = current
+            replaceMixerStateItems(in: menu)
+        }
+    }
+
+    /// Does nothing while the menu shows no state lines, as when the mixer is off.
+    private func replaceMixerStateItems(in menu: NSMenu) {
+        guard let first = shownMixerStateItems.first else { return }
+        let index = menu.index(of: first)
+        for item in shownMixerStateItems { menu.removeItem(item) }
+        shownMixerStateItems = currentMixerStateItems()
+        for (offset, item) in shownMixerStateItems.enumerated() { menu.insertItem(item, at: index + offset) }
+    }
+
+    private func currentMixerStateItems() -> [NSMenuItem] {
+        Self.mixerStateItems(state: mixer.state, voiceOff: settings.mode == .off, target: self)
+    }
+
     func populateMixerMenu(_ menu: NSMenu) {
         menu.removeAllItems()
         mixerRows = []
+        shownMixerStateItems = []
         displayedMixerState = mixerMenuState
         switch mixer.availability {
         case .needsFX, .needsDriverUpdate:
@@ -86,9 +120,8 @@ extension AppDelegate {
         remove.isHidden = appChannels.isEmpty
         menu.addItem(remove)
         menu.addItem(.separator())
-        for item in Self.mixerStateItems(state: mixer.state, voiceOff: settings.mode == .off, target: self) {
-            menu.addItem(item)
-        }
+        shownMixerStateItems = currentMixerStateItems()
+        for item in shownMixerStateItems { menu.addItem(item) }
     }
 
     /// The lines at the bottom of the Stream Mixer menu: what the mixer is
