@@ -336,8 +336,12 @@ public final class MixerEngine {
         setChannels(updated)
     }
 
+    /// The new channel starts with Desktop audio's level and mute, so the app
+    /// is as loud on the stream as it was before it had its own channel.
     public func addApp(bundleID: String, name: String) {
-        setChannels(channels + [.init(source: .app(bundleID: bundleID), name: name)])
+        guard let desktop = channels.first(where: { $0.source == .desktop }) else { return }
+        setChannels(channels + [.init(source: .app(bundleID: bundleID), name: name,
+                                      level: desktop.level, muted: desktop.muted)])
     }
 
     public func removeApp(bundleID: String) {

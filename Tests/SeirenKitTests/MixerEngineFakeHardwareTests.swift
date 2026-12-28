@@ -486,6 +486,76 @@ final class MixerEngineFakeHardwareTests: XCTestCase {
         assertShutdownLeavesNothing(mixer, hardware)
     }
 
+    /// Notes the channels the menu would show at each change.
+    private final class ChannelRecorder: MixerEngineDelegate {
+        var seen: [[MixerEngine.Channel]] = []
+        func mixerEngineDidChange(_ engine: MixerEngine) { seen.append(engine.channels) }
+    }
+
+    /// Adds Discord to a running mix and checks its channel, that it never had
+    /// another level or mute, and that the other channels stay as they were.
+    private func assertAddedApp(to mixer: MixerEngine, on hardware: FakeMixerHardware, hasLevel level: Float,
+                                muted: Bool, file: StaticString = #filePath, line: UInt = #line) {
+        hardware.processes.append(discord)
+        startRecording(obs, on: hardware)
+        XCTAssertEqual(mixer.state, .running, file: file, line: line)
+        let before = mixer.channels
+        let recorder = ChannelRecorder()
+        mixer.delegate = recorder
+
+        mixer.addApp(bundleID: "com.hnc.Discord", name: "Discord")
+
+        let expected = before + [MixerEngine.Channel(source: .app(bundleID: "com.hnc.Discord"), name: "Discord",
+                                                     level: level, muted: muted)]
+        XCTAssertEqual(mixer.channels, expected, file: file, line: line)
+        XCTAssertFalse(recorder.seen.isEmpty, file: file, line: line)
+        XCTAssertTrue(recorder.seen.allSatisfy { $0 == expected }, "seen: \(recorder.seen)", file: file, line: line)
+        assertShutdownLeavesNothing(mixer, hardware)
+    }
+
+    func testAddedAppStartsAtDesktopAudiosLevel() {
+        let (hardware, mixer) = makeIdleMixer()
+        mixer.setLevel(0.3, for: .desktop)
+        assertAddedApp(to: mixer, on: hardware, hasLevel: 0.3, muted: false)
+    }
+
+    func testAddedAppStartsMutedWhileDesktopAudioIsMuted() {
+        let (hardware, mixer) = makeIdleMixer()
+        mixer.setMuted(true, for: .desktop)
+        assertAddedApp(to: mixer, on: hardware, hasLevel: 0.7, muted: true)
+    }
+
+    func testAddedAppStartsAt70PercentWithTheDefaultChannels() {
+        let (hardware, mixer) = makeIdleMixer()
+        assertAddedApp(to: mixer, on: hardware, hasLevel: 0.7, muted: false)
+    }
+
+    func testAddingAnAppThatHasAChannelChangesNothing() {
+        let (_, mixer) = makeIdleMixer()
+        defer { mixer.shutdown() }
+        mixer.setLevel(0.3, for: .desktop)
+        mixer.setMuted(true, for: .desktop)
+        let before = mixer.channels
+
+        mixer.addApp(bundleID: "com.spotify.client", name: "Spotify")
+
+        XCTAssertEqual(mixer.channels, before)
+    }
+
+    func testAddingASeventhAppChangesNothing() {
+        let (_, mixer) = makeIdleMixer()
+        defer { mixer.shutdown() }
+        for number in 2...6 { mixer.addApp(bundleID: "com.example.app\(number)", name: "App \(number)") }
+        XCTAssertEqual(mixer.channels.count, 8, "Voice, Desktop audio and six apps")
+        mixer.setLevel(0.3, for: .desktop)
+        mixer.setMuted(true, for: .desktop)
+        let before = mixer.channels
+
+        mixer.addApp(bundleID: "com.example.app7", name: "App 7")
+
+        XCTAssertEqual(mixer.channels, before)
+    }
+
     func testLevelAndMuteChangesWhileRunningKeepTheRoute() {
         let (hardware, mixer) = makeIdleMixer()
         startRecording(obs, on: hardware)
