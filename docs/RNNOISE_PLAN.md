@@ -252,7 +252,7 @@ The "~0.3 ms" claim was **FIR group delay only** and is wrong as a total. Real a
 - **RNNoise algorithmic warmup:** **1 frame = 10 ms** (the first output frame is dropped — `g_studio_primed`).
 - **Half-band FIR group delay:** (31−1)/2 = 15 taps each way → ≈0.3 ms total at 96 kHz; negligible.
 
-**Headline figure to publish:** *Studio Denoise adds ~10 ms (algorithmic) + up to ~one I/O buffer of accumulation (~13 ms total at 128 frames / 48 kHz), plus negligible filter delay.* Gate mode remains zero added latency.
+**Headline figure to publish:** *Studio Denoise adds ~10 ms (algorithmic) + up to ~one I/O buffer of accumulation (~13 ms total at 128 frames / 48 kHz), plus negligible filter delay.* Measured after it shipped: 30 ms at 48 and 96 kHz. Gate mode remains zero added latency.
 
 **Optional jitter reduction:** when Studio is enabled, raise the I/O buffer toward **480 frames** so one buffer ≈ one RNNoise frame (removes accumulation jitter at the cost of base buffer latency). Documented tradeoff; default keeps 128 and accepts the ring. `CREATOR_DESIGN.md` records the real number (Section 8).
 

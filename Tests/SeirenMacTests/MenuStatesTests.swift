@@ -95,7 +95,7 @@ final class MenuStatesTests: XCTestCase {
                                                           target: nil)
             let caption = hasHeadphones
                 ? "Studio: removes steady noise · your monitor stays low-latency"
-                : "Studio: removes steady noise · adds ~10 ms to Seiren FX"
+                : "Studio: removes steady noise · adds ~30 ms to Seiren FX"
             XCTAssertEqual(items.map(\.title), ["Off", "Reduce noise (gate)", "Studio Denoise (RNNoise)", caption])
             XCTAssertEqual(items.map(\.isEnabled), [true, true, true, false])
             XCTAssertEqual(items.filter { $0.state == .on }.map(\.title), ["Studio Denoise (RNNoise)"])

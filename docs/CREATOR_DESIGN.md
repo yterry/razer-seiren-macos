@@ -198,7 +198,7 @@ One shared per-sample stage inside `monitorIOProc`, ordered **gate/denoise → E
 
 **RNNoise (Studio mode) — the hard parts reviewers flagged:**
 - **Frame bridge:** RNNoise needs 480-sample (10 ms) mono frames @48 kHz; the device buffer is ~128. 128 and 480 are not commensurate (lcm 1920). A fixed-size input/output ring (allocated once at `startProc`, freed at `teardownProc`, **never** on the RT thread) decouples the cadences.
-- **Honest latency budget (reviewer correction — the "~10 ms" claim was understated):** device-in (~2.7 ms) + 480-sample assembly + output priming ≈ **~13–18 ms one-way** with NS on. This can comb-filter your own voice → **NS is OFF by default**; EQ-only keeps the ~2.7 ms fast path. **Measure on hardware before shipping v0.3.**
+- **Honest latency budget (reviewer correction — the "~10 ms" claim was understated):** device-in (~2.7 ms) + 480-sample assembly + output priming ≈ **~13–18 ms one-way** with NS on. Measured after it shipped: 30 ms at 48 and 96 kHz. This can comb-filter your own voice → **NS is OFF by default**; EQ-only keeps the ~2.7 ms fast path. **Measure on hardware before shipping v0.3.**
 - **Scaling (reviewer correctness bug):** RNNoise expects ±32768-range float, not CoreAudio's ±1.0. **Scale ×32768 in, ÷32768 out.** Add a round-trip unit test. Passing ±1.0 yields ~no suppression (feature looks broken).
 - **48 kHz hard guard:** RNNoise is hard-wired to 48 kHz. **Bypass NS if the live device rate ≠ 48000** (don't merely assume).
 - **First-buffer / half-primed:** the proc must treat a `nil` *or half-filled* ring as bypass to avoid an underrun click on the buffer where NS turns on.

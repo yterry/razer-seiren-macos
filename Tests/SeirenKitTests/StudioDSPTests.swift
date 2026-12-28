@@ -1,4 +1,5 @@
 import XCTest
+import Accelerate
 import RNNoise
 import SeirenDSP
 
@@ -259,6 +260,58 @@ final class StudioDSPTests: XCTestCase {
             let output = feed(signal, buffers: [size], is96k: false)
             XCTAssertEqual(leadingZeros(output), leadIn48k, "48 kHz in buffers of \(size)")
             XCTAssertNil(zeroRun(of: 8, in: output), "48 kHz in buffers of \(size)")
+        }
+    }
+
+    /// Four seconds of a buzzing voice with pauses: pulses whose pitch wanders
+    /// between about 75 and 225 Hz, each ringing at two vocal tract resonances.
+    /// RNNoise keeps it, as it does speech, and because the pitch never stays
+    /// the same, the signal does not match itself a few pulses later.
+    private func wanderingVoice(rate: Int) -> [Float] {
+        var phase = 0.0   // 0 at a pulse, 1 at the next one
+        var sincePulse = 0.0
+        return (0..<(4 * rate)).map { n in
+            let t = Double(n) / Double(rate)
+            let pitch = 150 + 50 * sin(2 * Double.pi * 0.9 * t) + 25 * sin(2 * Double.pi * 2.3 * t)
+            phase += pitch / Double(rate)
+            sincePulse += 1 / Double(rate)
+            if phase >= 1 {
+                phase -= 1
+                sincePulse = phase / pitch
+            }
+            let ringing = sin(2 * Double.pi * 600 * sincePulse) + 0.5 * sin(2 * Double.pi * 1500 * sincePulse)
+            let loudness = max(0, sin(2 * Double.pi * 1.5 * t))   // silent every other third of a second
+            return Float(0.3 * loudness * exp(-300 * sincePulse) * ringing)
+        }
+    }
+
+    /// The lag from 0 to 60 ms, in samples, at which `output` matches `input`
+    /// best, and the normalized correlation there (1 = the same waveform).
+    private func bestMatch(of output: [Float], to input: [Float], rate: Int) -> (lag: Int, correlation: Float) {
+        let maxLag = rate * 60 / 1000
+        let compared = input.count - maxLag
+        let inputPower = vDSP.sumOfSquares(input[..<compared])
+        let correlations = (0...maxLag).map { lag in
+            let delayed = output[lag..<(lag + compared)]
+            return vDSP.dot(input[..<compared], delayed) / (inputPower * vDSP.sumOfSquares(delayed)).squareRoot()
+        }
+        let lag = correlations.indices.max { correlations[$0] < correlations[$1] }!
+        return (lag, correlations[lag])
+    }
+
+    /// Studio delays the voice by the 30 ms the README and the Voice menu
+    /// state: 20 ms inside RNNoise and 10 ms to collect its frames.
+    func testStudioDelaysTheVoiceByTheDocumented30Milliseconds() {
+        let documented = 30.0
+        for (rate, buffer) in [(48000, 128), (96000, 256)] {
+            let voice = wanderingVoice(rate: rate)
+            let output = studio(voice, buffers: [buffer], is96k: rate == 96000)
+            let (lag, correlation) = bestMatch(of: output, to: voice, rate: rate)
+            let delay = Double(lag) * 1000 / Double(rate)
+            print("Studio Denoise delay at \(rate) Hz in \(buffer)-frame buffers: \(lag) samples, "
+                + String(format: "%.1f ms, correlation %.3f", delay, correlation))
+            XCTAssertGreaterThanOrEqual(correlation, 0.9, "\(rate) Hz: the output matches the voice")
+            XCTAssertEqual(delay, documented, accuracy: 1, "\(rate) Hz: delay in ms")
         }
     }
 }

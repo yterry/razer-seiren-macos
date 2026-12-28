@@ -146,7 +146,7 @@ void seiren_dsp_gate(float *interleaved, int frames, int channels);
 // MARK: - Studio noise suppression (RNNoise)
 //
 // A neural denoiser (RNNoise) for steady broadband noise (fan / AC / hum /
-// computer). Heavier than the gate and ~10 ms latency, so it is opt-in and
+// computer). Heavier than the gate and ~30 ms latency, so it is opt-in and
 // off by default. RNNoise runs at 48 kHz with fixed 480-sample frames; at
 // 96 kHz the processor resamples 2:1 each way, other rates bypass (no-op).
 
@@ -172,6 +172,7 @@ void seiren_dsp_set_studio(int enabled);
 /// buffer lengths are, odd lengths at 96 kHz included: 960 zeros at 48 kHz
 /// (1920 at 96 kHz), which stand for the RNNoise frame the bridge drops and
 /// one frame (10 ms) of delay, then the denoised signal with nothing inserted.
+/// RNNoise's own delay of about 20 ms comes on top.
 void seiren_dsp_studio_process(float *mono, int frames, int rateIs96k);
 
 // MARK: - Stream mixer
