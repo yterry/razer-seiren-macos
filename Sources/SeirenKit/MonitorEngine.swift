@@ -622,8 +622,8 @@ public final class MonitorEngine {
     ///     changes it. A value is requested as is, whatever the default output.
     ///     The HAL clamps the size to the device's allowed range, and a failure
     ///     to apply is non-fatal. At 48 kHz, 128 frames ≈ 2.7 ms and 512 ≈ 10.7 ms.
-    ///   - autoPollInterval: recorder heartbeat in seconds, supplementing FX's
-    ///     running-state listener for prompt call detection. It also rechecks
+    ///   - autoPollInterval: recorder heartbeat in seconds, supplementing the
+    ///     running-state listeners for prompt call detection. It also rechecks
     ///     a listed microphone that is not ready yet.
     ///   - fallbackEnabled: disable non-Seiren sources for deterministic tests
     ///     and diagnostics that must target only a name-matched microphone.
@@ -768,7 +768,6 @@ public final class MonitorEngine {
         observedFXDeviceID = fx
         defer { if fxChanged { notify() } }
         let streamMix = hardware.streamMixDevice()
-        updateRecorderListeners(devices: Set([fx, streamMix].compactMap { $0 }))
         let inputs = candidates.filter(\.isEligible)
         availableInputs = (inputs.filter { $0.isSeiren(match: deviceNameMatch) }
             + inputs.filter { !$0.isSeiren(match: deviceNameMatch) }).map {
@@ -786,11 +785,19 @@ public final class MonitorEngine {
         let waitingForUnreadyInput = selection.unready != nil && mode != .off
         selectedSource = source
         updateSourceOutputListener(device: source?.device.id)
+        let shouldRunStandby = Self.shouldRunStandby(mode: mode, source: source, fxInstalled: fx != nil,
+                                                     allowed: standbyAllowed && access != .denied)
+        // While standby should run, the poll must stay the only retry of a
+        // failed standby start, so the Seiren then has no listener.
+        let listensToSeiren = mode == .auto && source?.isSeiren == true && !shouldRunStandby
+        updateRecorderListeners(devices: Set([fx, streamMix, listensToSeiren ? source?.device.id : nil]
+            .compactMap { $0 }))
         activeSource = mode == .off ? nil : source.map {
             InputDevice(uid: $0.device.uid, name: $0.device.name, isSeiren: $0.isSeiren)
         }
         deviceHasHeadphoneOutput = source.map { $0.isSeiren && $0.device.hasOutput } ?? true
-        reconcileStandby(source: source, fxInstalled: fx != nil, microphoneAccess: access)
+        reconcileStandby(shouldRun: shouldRunStandby, source: source, fxInstalled: fx != nil,
+                         microphoneAccess: access)
 
         let dependsOnRecorders = mode == .auto || (mode != .off && source?.isSeiren == false)
         if dependsOnRecorders || waitingForUnreadyInput { startAutoTimer() } else { stopAutoTimer() }
@@ -860,9 +867,9 @@ public final class MonitorEngine {
 
     // MARK: - Output-only warm standby
 
-    private func reconcileStandby(source: Source?, fxInstalled: Bool, microphoneAccess: MicrophoneAccess) {
-        guard Self.shouldRunStandby(mode: mode, source: source, fxInstalled: fxInstalled,
-                                    allowed: standbyAllowed && microphoneAccess != .denied), let source else {
+    private func reconcileStandby(shouldRun: Bool, source: Source?, fxInstalled: Bool,
+                                  microphoneAccess: MicrophoneAccess) {
+        guard shouldRun, let source else {
             let reason: EventLog.Message
             if mode != .auto { reason = "mode \(mode.rawValue)" }
             else if microphoneAccess == .denied { reason = "microphone access denied" }
