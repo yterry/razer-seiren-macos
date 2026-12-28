@@ -46,6 +46,7 @@ are — this is the fix.
 |---|---|---|---|---|
 | **Seiren V3 Pro** | verified on hardware | ✅ headphone jack | ✅ via Seiren FX | ✅ 12-LED Chroma ring |
 | **Seiren V3 Mini** | verified with a stand-in device | - no headphone jack | ✅ via Seiren FX | - mute LED only |
+| **Seiren V2 X** | reported by an owner, not tested by the maintainer | ✅ headphone jack | ✅ via Seiren FX | - no lighting |
 | Other Seirens | untested | if it has a jack | ✅ via Seiren FX | - |
 
 No V3 Mini has been tested on a Mac yet: its support was tested with another input-only audio device ([`docs/PROTOCOL.md`](docs/PROTOCOL.md#11-razer-seiren-v3-mini-from-its-usb-descriptors)).
@@ -422,7 +423,7 @@ Click the microphone icon in the menu bar and look near the bottom of the menu.
 
 ### Lighting does nothing
 
-- Only the V3 Pro has a Chroma ring; the Lighting menu is hidden for a V3 Mini.
+- Only the V3 Pro has a Chroma ring; the Lighting menu is hidden for a V3 Mini or a V2 X.
 - If **Lighting ▸** says "Lighting needs Input Monitoring access", choose **Open Input Monitoring Settings…** and turn on Seiren in **System Settings → Privacy & Security → Input Monitoring**.
 - "Applies when the Seiren is connected" means the app does not see the mic's lighting yet; check the USB cable and plug the mic back in.
   A Seiren without its own row under Supported microphones (the Other Seirens line) has no lighting support, and the menu shows this line for it as well.
