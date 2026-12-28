@@ -14,6 +14,7 @@ public final class Settings {
         static let inputSource   = "input.source"
         static let inputName     = "input.sourceName"
         static let level         = "monitorLevel"       // Double 0...1
+        static let playThrough   = "monitor.playThroughToRestore" // [String], device UIDs
         static let eqEnabled     = "voice.eq.enabled"   // Bool
         static let eqPreset      = "voice.eq.preset"    // EQPreset.BuiltIn.rawValue
         static let nsMode        = "voice.ns.mode"      // NoiseSuppression.rawValue
@@ -157,6 +158,13 @@ public final class Settings {
     public var level: Float? {
         get { storedNumber(forKey: Key.level).map { Float(min(max($0, 0), 1)) } }
         set { if let v = newValue { defaults.set(Double(v), forKey: Key.level) } }
+    }
+
+    /// UIDs of the microphones whose own monitoring the engine turned off and
+    /// still has to turn back on. Saved so that a launch after a crash can.
+    public var playThroughToRestore: [String] {
+        get { defaults.stringArray(forKey: Key.playThrough) ?? [] }
+        set { defaults.set(newValue, forKey: Key.playThrough) }
     }
 
     // MARK: EQ

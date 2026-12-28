@@ -21,6 +21,8 @@ final class FakeAudioHardware: AudioHardware {
         var isVirtual = false
         var isBuiltIn = false
         var inputTerminalType: UInt32?
+        /// The device's own monitoring, or nil when it has no settable control for it.
+        var playThrough: Bool?
     }
 
     enum IOProcKind: Hashable {
@@ -36,6 +38,7 @@ final class FakeAudioHardware: AudioHardware {
     /// Every call that changes the hardware, in order.
     enum Call: Equatable {
         case setBufferFrameSize(device: AudioObjectID, frames: UInt32)
+        case setPlayThrough(device: AudioObjectID, on: Bool)
         case createAggregate(AudioObjectID, subDeviceUIDs: [String])
         case destroyAggregate(AudioObjectID)
         case createIOProc(IOProc)
@@ -68,6 +71,11 @@ final class FakeAudioHardware: AudioHardware {
     /// Results for the next buffer-size requests, in order. Once it is empty,
     /// they succeed.
     var bufferFrameSizeResults: [OSStatus] = []
+    /// Results for the next play-through changes, in order; an error leaves
+    /// the device as it was. Once it is empty, they succeed.
+    var playThroughResults: [OSStatus] = []
+    /// Runs before each play-through change takes effect.
+    var onSetPlayThrough: () -> Void = {}
     /// Results for the next aggregate destructions, in order; an error leaves
     /// the aggregate in place. Once it is empty, they succeed.
     var aggregateDestroyResults: [OSStatus] = []
@@ -175,6 +183,19 @@ final class FakeAudioHardware: AudioHardware {
     func setBufferFrameSize(_ device: AudioObjectID, _ frames: UInt32) -> OSStatus {
         calls.append(.setBufferFrameSize(device: device, frames: frames))
         return bufferFrameSizeResults.isEmpty ? noErr : bufferFrameSizeResults.removeFirst()
+    }
+
+    func playThrough(_ device: AudioObjectID) -> Bool? { self.device(device)?.playThrough }
+
+    func setPlayThrough(_ device: AudioObjectID, _ on: Bool) -> OSStatus {
+        onSetPlayThrough()
+        calls.append(.setPlayThrough(device: device, on: on))
+        guard let index = devices.firstIndex(where: { $0.id == device }), devices[index].playThrough != nil else {
+            return kAudioHardwareUnknownPropertyError
+        }
+        let status = playThroughResults.isEmpty ? noErr : playThroughResults.removeFirst()
+        if status == noErr { devices[index].playThrough = on }
+        return status
     }
 
     func diagnosticsDevices() -> [DiagnosticsSnapshot.Device] { devices.map(diagnostics) }

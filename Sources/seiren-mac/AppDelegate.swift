@@ -102,6 +102,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, MonitorEngineDelegate,
     }
 
     override convenience init() {
+        let settings = Settings()
         let engine = MonitorEngine(
             deviceNameMatch: ProcessInfo.processInfo.environment["SEIREN_DEVICE_MATCH"] ?? "seiren",
             microphoneAccess: {
@@ -111,8 +112,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, MonitorEngineDelegate,
                 case .notDetermined: return .undetermined
                 @unknown default: return .undetermined
                 }
-            })
-        self.init(engine: engine, mixer: MixerEngine(), settings: Settings(),
+            },
+            settings: settings)
+        self.init(engine: engine, mixer: MixerEngine(), settings: settings,
                   requestMicrophoneAccess: { AppDelegate.requestMicrophoneAccessThen($0) },
                   launchAtLoginStatus: { SMAppService.mainApp.status },
                   hostFacts: { HostFacts.current() },

@@ -266,6 +266,29 @@ package enum AudioDevices {
             dev, &addr, 0, nil, UInt32(MemoryLayout<UInt32>.size), &value)
     }
 
+    private static var playThroughAddress = AudioObjectPropertyAddress(
+        mSelector: kAudioDevicePropertyPlayThru,
+        mScope: kAudioObjectPropertyScopeInput,
+        mElement: kAudioObjectPropertyElementMain)
+
+    /// Nil when the device has no play-through control, or one that cannot be changed.
+    package static func playThrough(_ dev: AudioObjectID) -> Bool? {
+        var settable: DarwinBoolean = false
+        var value: UInt32 = 0
+        var size = UInt32(MemoryLayout<UInt32>.size)
+        guard AudioObjectHasProperty(dev, &playThroughAddress),
+              AudioObjectIsPropertySettable(dev, &playThroughAddress, &settable) == noErr, settable.boolValue,
+              AudioObjectGetPropertyData(dev, &playThroughAddress, 0, nil, &size, &value) == noErr
+        else { return nil }
+        return value != 0
+    }
+
+    package static func setPlayThrough(_ dev: AudioObjectID, _ on: Bool) -> OSStatus {
+        var value: UInt32 = on ? 1 : 0
+        return AudioObjectSetPropertyData(dev, &playThroughAddress, 0, nil,
+                                          UInt32(MemoryLayout<UInt32>.size), &value)
+    }
+
     package static func deviceUID(_ dev: AudioObjectID) -> String? {
         var addr = AudioObjectPropertyAddress(
             mSelector: kAudioDevicePropertyDeviceUID,
