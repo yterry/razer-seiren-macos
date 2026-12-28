@@ -33,6 +33,10 @@ let package = Package(
                 // multi-arch (Xcode build system) builds turn on, so release logs
                 // stay clean without editing the vendored sources.
                 .unsafeFlags(["-Wno-#warnings", "-Wno-shorten-64-to-32"]),
+                // Optimize RNNoise in debug builds too: the vendored model is slow
+                // without optimization, which its tests pay for on every `swift test`
+                // run, and nobody steps through it in a debugger.
+                .unsafeFlags(["-O2"], .when(configuration: .debug)),
             ]
         ),
 
