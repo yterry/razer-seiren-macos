@@ -34,6 +34,8 @@ final class FirstLaunchTests: XCTestCase {
     func testWelcomeSaysWhereTheAppIsAndOffersAuto() throws {
         let alert = AppDelegate.welcomeAlert()
         XCTAssertTrue(alert.messageText.contains("menu bar"))
+        XCTAssertTrue(alert.informativeText.contains("on macOS 13 it runs whenever the Seiren is connected"),
+                      alert.informativeText)
         XCTAssertEqual(alert.buttons.map(\.title), ["Turn on Auto", "Not now"])
         XCTAssertEqual(alert.buttons.map(\.keyEquivalent), ["\r", "\u{1b}"])
     }

@@ -306,7 +306,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, MonitorEngineDelegate,
         var note = ""
         if engine.state == .waiting, let source = engine.activeSource {
             if !source.isSeiren {
-                note = Strings.waitingForFXRecording
+                note = engine.includeStreamMixInTriggers
+                    ? Strings.waitingForFXOrStreamMixRecording : Strings.waitingForFXRecording
             } else if engine.fxAvailable {
                 note = Strings.meterWaiting
             }

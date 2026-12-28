@@ -100,6 +100,9 @@ enum Strings {
     static var waitingForFXRecording: String {
         NSLocalizedString("menu.waitingForFXRecording", bundle: .main, value: "Starts when an app records from Seiren FX", comment: "Menu line")
     }
+    static var waitingForFXOrStreamMixRecording: String {
+        NSLocalizedString("menu.waitingForFXOrStreamMixRecording", bundle: .main, value: "Starts when an app records from Seiren FX or Seiren Stream Mix", comment: "Menu line while the Stream Mixer is on")
+    }
     static var microphoneAccessRequired: String {
         NSLocalizedString("menu.microphoneAccessRequired", bundle: .main, value: "Microphone access is required", comment: "Menu line")
     }
@@ -451,7 +454,7 @@ enum Strings {
         NSLocalizedString("welcome.title", bundle: .main, value: "Seiren runs in the menu bar", comment: "First launch dialog")
     }
     static var welcomeMessage: String {
-        NSLocalizedString("welcome.message", bundle: .main, value: "Seiren has no window and no Dock icon. Click the microphone icon in the menu bar to change its settings.\n\nAuto is the recommended mode. It runs headphone monitoring and voice processing only while another app is using the microphone, such as during a call. macOS asks for microphone access the first time a mode is turned on.", comment: "First launch dialog")
+        NSLocalizedString("welcome.message", bundle: .main, value: "Seiren has no window and no Dock icon. Click the microphone icon in the menu bar to change its settings.\n\nAuto is the recommended mode. On macOS 14 or later it runs headphone monitoring and voice processing only while another app is using the microphone, such as during a call; on macOS 13 it runs whenever the Seiren is connected. macOS asks for microphone access the first time a mode is turned on.", comment: "First launch dialog")
     }
     static var welcomeTurnOnAuto: String {
         NSLocalizedString("welcome.turnOnAuto", bundle: .main, value: "Turn on Auto", comment: "First launch dialog button")
@@ -520,7 +523,7 @@ enum Strings {
         String(format: NSLocalizedString("driver.notLoaded.message", bundle: .main, value: "The driver is at:\n%@\n\nRestart the Mac to load it.", comment: "Dialog text; %@ is the driver's path"), path)
     }
     static func driverInstallFailed(_ reason: String) -> String {
-        String(format: NSLocalizedString("driver.installFailed", bundle: .main, value: "Couldn't install Seiren FX:\n%@\n\nYou can also install it manually with scripts/install-driver.sh.", comment: "Error dialog; %@ is why the install failed"), reason)
+        String(format: NSLocalizedString("driver.installFailed", bundle: .main, value: "Couldn't install Seiren FX:\n%@", comment: "Error dialog; %@ is why the install failed"), reason)
     }
     static func driverUninstallFailed(_ reason: String) -> String {
         String(format: NSLocalizedString("driver.uninstallFailed", bundle: .main, value: "Couldn't uninstall Seiren FX:\n%@", comment: "Error dialog; %@ is why the uninstall failed"), reason)

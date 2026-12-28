@@ -187,6 +187,8 @@ final class DriverChangeTests: XCTestCase {
             XCTAssertEqual(failure.alertStyle, .warning, "\(action)")
             XCTAssertTrue(failure.informativeText.contains(title), failure.informativeText)
             XCTAssertTrue(failure.informativeText.contains("mv: Permission denied"), failure.informativeText)
+            // The packaged app, the only one that offers the change, has no scripts.
+            XCTAssertFalse(failure.informativeText.contains("scripts/"), failure.informativeText)
             XCTAssertEqual(rig.audio.calls, calls, "\(action)")
             assertMonitoringIsOn(rig, action)
         }
