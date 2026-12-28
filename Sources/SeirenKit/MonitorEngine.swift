@@ -388,14 +388,22 @@ public final class MonitorEngine {
 
     /// Monitor gain, 0...1. Applied live to the RT proc and (by the app)
     /// persisted. Setting it is cheap and safe at any time. A NaN or infinite
-    /// value is ignored.
+    /// value is ignored. At 0 the app does not monitor, so the microphone's
+    /// own monitoring is left on, and it is turned off or back on when the
+    /// level leaves or reaches 0.
     public var level: Float {
         get { seiren_route_monitor_level() }
         set {
             guard newValue.isFinite else { return }
             let clamped = min(max(newValue, 0), 1)
-            guard clamped != level else { return }
+            let previous = level
+            guard clamped != previous else { return }
             seiren_route_set_monitor_level(clamped)
+            if previous == 0 {
+                turnOffPlayThrough()
+            } else if clamped == 0 {
+                restorePlayThrough()
+            }
             notify()
         }
     }
@@ -1344,14 +1352,15 @@ public final class MonitorEngine {
 
     // MARK: - The microphone's own monitoring
 
-    /// The microphone the running IOProc plays back in its own headphones.
+    /// The microphone the running IOProc plays back in its own headphones,
+    /// at a level above 0.
     private var monitoredUID: String? {
-        procID != nil && gMonitorEnabled ? procRoute?.sourceUID : nil
+        procID != nil && gMonitorEnabled && level > 0 ? procRoute?.sourceUID : nil
     }
 
     /// With the microphone's own monitoring on as well, its user hears their
-    /// voice twice. Called once per route start, so a user who turns it on
-    /// while the route runs keeps it.
+    /// voice twice. Called once per route start and when the level leaves 0,
+    /// so a user who turns it on while the route runs keeps it until then.
     private func turnOffPlayThrough() {
         guard let settings, let uid = monitoredUID, let device = procRoute?.sourceID,
               hardware.playThrough(device) == true else { return }
