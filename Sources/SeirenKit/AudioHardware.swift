@@ -47,6 +47,11 @@ package protocol AudioHardware: AnyObject {
     func nominalRate(_ device: AudioObjectID) -> Double
     /// The device clamps the size to its range. After an error it keeps its old size.
     func setBufferFrameSize(_ device: AudioObjectID, _ frames: UInt32) -> OSStatus
+    /// Whether the device plays its own input in its own headphones, which
+    /// Core Audio calls play-through. Nil when it has no such control, or one
+    /// that cannot be changed.
+    func playThrough(_ device: AudioObjectID) -> Bool?
+    func setPlayThrough(_ device: AudioObjectID, _ on: Bool) -> OSStatus
     func diagnosticsDevices() -> [DiagnosticsSnapshot.Device]
     func diagnosticsDevice(_ device: AudioObjectID) -> DiagnosticsSnapshot.Device?
 
@@ -123,6 +128,12 @@ package final class CoreAudioHardware: AudioHardware {
 
     package func setBufferFrameSize(_ device: AudioObjectID, _ frames: UInt32) -> OSStatus {
         AudioDevices.setBufferFrameSize(device, frames)
+    }
+
+    package func playThrough(_ device: AudioObjectID) -> Bool? { AudioDevices.playThrough(device) }
+
+    package func setPlayThrough(_ device: AudioObjectID, _ on: Bool) -> OSStatus {
+        AudioDevices.setPlayThrough(device, on)
     }
 
     package func diagnosticsDevices() -> [DiagnosticsSnapshot.Device] { AudioDevices.diagnosticsDevices() }

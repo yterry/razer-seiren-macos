@@ -388,14 +388,22 @@ public final class MonitorEngine {
 
     /// Monitor gain, 0...1. Applied live to the RT proc and (by the app)
     /// persisted. Setting it is cheap and safe at any time. A NaN or infinite
-    /// value is ignored.
+    /// value is ignored. At 0 the app does not monitor, so the microphone's
+    /// own monitoring is left on, and it is turned off or back on when the
+    /// level leaves or reaches 0.
     public var level: Float {
         get { seiren_route_monitor_level() }
         set {
             guard newValue.isFinite else { return }
             let clamped = min(max(newValue, 0), 1)
-            guard clamped != level else { return }
+            let previous = level
+            guard clamped != previous else { return }
             seiren_route_set_monitor_level(clamped)
+            if previous == 0 {
+                turnOffPlayThrough()
+            } else if clamped == 0 {
+                restorePlayThrough()
+            }
             notify()
         }
     }
@@ -537,6 +545,7 @@ public final class MonitorEngine {
     private let autoPollInterval: TimeInterval
     private let fallbackEnabled: Bool
     private let microphoneAccess: (@MainActor () -> MicrophoneAccess)?
+    private let settings: Settings?
     private let hardware: any AudioHardware
     private let clock: any EngineClock
     private var lastMicrophoneAccess: MicrophoneAccess?
@@ -580,6 +589,9 @@ public final class MonitorEngine {
     private var standbyRejectedUIDs: Set<String> = []
     private var standbyValidationTimer: (any EngineTimer)?
     private var standbyFailures = StandbyFailureFilter()
+    /// Microphones whose own monitoring could not be turned back on. The Auto
+    /// poll tries again every 1.5 s, so this keeps the failure to one log entry.
+    private var playThroughRestoreFailures: Set<String> = []
 
     /// The EQ. Coefficients are pushed to the C DSP core; the route IOProc reads
     /// them on the RT thread. EQ only takes effect on the creator (aggregate)
@@ -621,14 +633,20 @@ public final class MonitorEngine {
     ///     start, and a failed start with a status code that a denial typically
     ///     returns is then reported as `.permissionDenied`. A host that reports
     ///     `.granted` gets those codes as ordinary `.failed` starts instead.
+    ///   - settings: where the engine notes which microphone's own monitoring
+    ///     (Core Audio play-through) it turned off while it monitors, so that
+    ///     it can turn it back on even after a crash. Without settings the
+    ///     engine leaves play-through alone.
     public convenience init(deviceNameMatch: String = "seiren",
                             preferredBufferFrames: UInt32? = nil,
                             autoPollInterval: TimeInterval = 1.5,
                             fallbackEnabled: Bool = true,
-                            microphoneAccess: (@MainActor () -> MicrophoneAccess)? = nil) {
+                            microphoneAccess: (@MainActor () -> MicrophoneAccess)? = nil,
+                            settings: Settings? = nil) {
         self.init(deviceNameMatch: deviceNameMatch, preferredBufferFrames: preferredBufferFrames,
                   autoPollInterval: autoPollInterval, fallbackEnabled: fallbackEnabled,
-                  microphoneAccess: microphoneAccess, hardware: CoreAudioHardware(), clock: SystemClock())
+                  microphoneAccess: microphoneAccess, settings: settings,
+                  hardware: CoreAudioHardware(), clock: SystemClock())
     }
 
     /// The same engine on the given hardware and clock. Tests pass fakes; the
@@ -638,6 +656,7 @@ public final class MonitorEngine {
                  autoPollInterval: TimeInterval = 1.5,
                  fallbackEnabled: Bool = true,
                  microphoneAccess: (@MainActor () -> MicrophoneAccess)? = nil,
+                 settings: Settings? = nil,
                  hardware: any AudioHardware,
                  clock: any EngineClock) {
         self.deviceNameMatch = deviceNameMatch.lowercased()
@@ -645,6 +664,7 @@ public final class MonitorEngine {
         self.autoPollInterval = autoPollInterval
         self.fallbackEnabled = fallbackEnabled
         self.microphoneAccess = microphoneAccess
+        self.settings = settings
         self.hardware = hardware
         self.clock = clock
         installDevicesListenerIfNeeded()
@@ -660,6 +680,7 @@ public final class MonitorEngine {
         isShutdown = true
         stopAutoTimer()
         teardownProc(reason: "shutdown")
+        restorePlayThrough()
         destroyUndestroyedAggregate()
         stopStandby(reason: "shutdown")
         updateSourceOutputListener(device: nil)
@@ -832,6 +853,7 @@ public final class MonitorEngine {
             state = Self.reconciledState(decision: decision, current: state, fromPoll: fromPoll,
                                          accessRecovered: accessRecovered)
         }
+        restorePlayThrough()
     }
 
     private func pollAuto() { reconcile(fromPoll: true) }
@@ -984,6 +1006,7 @@ public final class MonitorEngine {
         procRoute = route
         let previousFailure = startFailure
         let fxFailure = startProc(on: route)
+        turnOffPlayThrough()
         if state == .running, let fxFailure {
             recordFXRouteFailure(fxFailure, route: route)
         } else if startFailure == previousFailure {
@@ -997,6 +1020,7 @@ public final class MonitorEngine {
         startFailure = StartFailure.recording(result: result, route: route,
                                               now: clock.uptime, previous: startFailure)
         scheduleStartRetry()
+        restorePlayThrough()
         state = result
     }
 
@@ -1324,6 +1348,49 @@ public final class MonitorEngine {
         guard microphoneAccess?() != .granted else { return false }
         return status == kAudioHardwareIllegalOperationError
             || status == kAudioHardwareUnknownPropertyError
+    }
+
+    // MARK: - The microphone's own monitoring
+
+    /// The microphone the running IOProc plays back in its own headphones,
+    /// at a level above 0.
+    private var monitoredUID: String? {
+        procID != nil && gMonitorEnabled && level > 0 ? procRoute?.sourceUID : nil
+    }
+
+    /// With the microphone's own monitoring on as well, its user hears their
+    /// voice twice. Called once per route start and when the level leaves 0,
+    /// so a user who turns it on while the route runs keeps it until then.
+    private func turnOffPlayThrough() {
+        guard let settings, let uid = monitoredUID, let device = procRoute?.sourceID,
+              hardware.playThrough(device) == true else { return }
+        // Noted first: after a crash in between, the next launch can still undo it.
+        if !settings.playThroughToRestore.contains(uid) { settings.playThroughToRestore.append(uid) }
+        let status = hardware.setPlayThrough(device, false)
+        EventLog.shared.log(category: .route, message: "microphone's own monitoring " +
+            (status == noErr ? "turned off" : "could not be turned off status=\(status)") + " uid=\(private: uid)")
+    }
+
+    /// Turns the microphone's own monitoring back on wherever this engine, or
+    /// one that ended without a shutdown, turned it off and no longer monitors.
+    /// A microphone that is not connected keeps its note until it returns.
+    private func restorePlayThrough() {
+        guard let settings else { return }
+        for uid in settings.playThroughToRestore where uid != monitoredUID {
+            guard let device = hardware.device(forUID: uid) else { continue }
+            // Written without reading first: the HAL may apply a change late,
+            // so a read could still return the value from before the turn-off.
+            let status = hardware.setPlayThrough(device, true)
+            if status == noErr {
+                settings.playThroughToRestore.removeAll { $0 == uid }
+                playThroughRestoreFailures.remove(uid)
+                EventLog.shared.log(category: .route,
+                                    message: "microphone's own monitoring turned back on uid=\(private: uid)")
+            } else if playThroughRestoreFailures.insert(uid).inserted {
+                EventLog.shared.log(category: .route, message: "microphone's own monitoring could not be " +
+                    "turned back on status=\(status) uid=\(private: uid)")
+            }
+        }
     }
 
     // MARK: - Hotplug listener

@@ -343,6 +343,17 @@ final class SettingsTests: XCTestCase {
         XCTAssertNil(Settings(defaults).inputSourceName)
     }
 
+    func testPlayThroughToRestoreRoundTrips() throws {
+        let defaults = try makeDefaults()
+        XCTAssertEqual(Settings(defaults).playThroughToRestore, [])
+
+        Settings(defaults).playThroughToRestore = ["first-uid", "second-uid"]
+        XCTAssertEqual(Settings(defaults).playThroughToRestore, ["first-uid", "second-uid"])
+
+        Settings(defaults).playThroughToRestore = []
+        XCTAssertEqual(Settings(defaults).playThroughToRestore, [])
+    }
+
     func testLevelRoundTrips() throws {
         let defaults = try makeDefaults()
         let settings = Settings(defaults)

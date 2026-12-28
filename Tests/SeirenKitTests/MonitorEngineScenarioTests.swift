@@ -41,6 +41,7 @@ final class MonitorEngineScenarioTests: XCTestCase {
         // defaults other tests assume.
         gMonitorEnabled = true
         gMonitorOutBuffers = 1
+        seiren_route_set_monitor_level(0.7)
         clock = nil
         try await super.tearDown()
     }
@@ -2058,7 +2059,269 @@ final class MonitorEngineScenarioTests: XCTestCase {
         }
     }
 
+    // MARK: The microphone's own monitoring
+
+    func testMonitoringTurnsTheMicrophonesOwnMonitoringOffOnceAndStoppingTurnsItBackOn() throws {
+        for devices in [[seirenPlayingThrough], [seirenPlayingThrough, fx, fxFeeder]] {
+            let hardware = FakeAudioHardware(devices: devices, clock: clock)
+            let settings = Settings(try makeDefaults())
+            var notesAtWrite: [[String]] = []
+            hardware.onSetPlayThrough = { notesAtWrite.append(settings.playThroughToRestore) }
+            let engine = makeEngine(on: hardware, settings: settings)
+            XCTAssertEqual(playThroughCalls(hardware), [], "an idle engine leaves the microphone alone")
+
+            engine.setMode(.always)
+            XCTAssertEqual(engine.state, .running)
+            XCTAssertEqual(engine.isRoutingThroughFX, devices.count > 1)
+            hardware.fireDevicesChanged()
+            engine.recheckMicrophoneAccess()
+            clock.advance(by: 10)
+            XCTAssertEqual(playThroughCalls(hardware), [.setPlayThrough(device: seiren.id, on: false)])
+            XCTAssertEqual(notesAtWrite, [[seiren.uid]], "the note must be saved before the hardware changes")
+
+            engine.setMode(.off)
+            XCTAssertEqual(playThroughCalls(hardware), [.setPlayThrough(device: seiren.id, on: false),
+                                                        .setPlayThrough(device: seiren.id, on: true)])
+            XCTAssertEqual(settings.playThroughToRestore, [])
+
+            assertShutdownLeavesNothing(engine, hardware)
+            XCTAssertEqual(playThroughCalls(hardware).count, 2, "nothing is left to turn back on")
+        }
+    }
+
+    func testShutdownTurnsTheMicrophonesOwnMonitoringBackOn() throws {
+        let hardware = FakeAudioHardware(devices: [seirenPlayingThrough], clock: clock)
+        let settings = Settings(try makeDefaults())
+        let engine = makeEngine(on: hardware, settings: settings)
+        engine.setMode(.always)
+
+        assertShutdownLeavesNothing(engine, hardware)
+        XCTAssertEqual(playThroughCalls(hardware), [.setPlayThrough(device: seiren.id, on: false),
+                                                    .setPlayThrough(device: seiren.id, on: true)])
+        XCTAssertEqual(settings.playThroughToRestore, [])
+    }
+
+    func testNewEngineAfterAnUncleanStopTurnsTheMicrophonesOwnMonitoringBackOn() throws {
+        let defaults = try makeDefaults()
+        let hardware = FakeAudioHardware(devices: [seirenPlayingThrough], clock: clock)
+        makeEngine(on: hardware, settings: Settings(defaults)).setMode(.always)
+        XCTAssertEqual(hardware.devices.map(\.playThrough), [false])
+
+        // The process ended without a shutdown: the microphone stays as it was
+        // and only the saved settings reach the next launch.
+        let nextLaunch = FakeAudioHardware(devices: hardware.devices, clock: clock)
+        let engine = makeEngine(on: nextLaunch, settings: Settings(defaults))
+        XCTAssertEqual(engine.state, .stopped)
+        XCTAssertEqual(playThroughCalls(nextLaunch), [.setPlayThrough(device: seiren.id, on: true)])
+        XCTAssertEqual(Settings(defaults).playThroughToRestore, [])
+        engine.shutdown()
+        XCTAssertEqual(playThroughCalls(nextLaunch).count, 1)
+    }
+
+    func testMicrophoneWithoutItsOwnMonitoringOnIsNeverWritten() throws {
+        for playThrough in [nil, false] as [Bool?] {
+            var device = seiren
+            device.playThrough = playThrough
+            let hardware = FakeAudioHardware(devices: [device], clock: clock)
+            let settings = Settings(try makeDefaults())
+            let engine = makeEngine(on: hardware, settings: settings)
+            engine.setMode(.always)
+            XCTAssertEqual(engine.state, .running)
+            XCTAssertEqual(settings.playThroughToRestore, [])
+            engine.setMode(.off)
+            engine.setMode(.always)
+            assertShutdownLeavesNothing(engine, hardware)
+            XCTAssertEqual(playThroughCalls(hardware), [])
+        }
+    }
+
+    func testMonitorLevelCrossingZeroTurnsTheMicrophonesOwnMonitoringOffAndBackOn() throws {
+        for devices in [[seirenPlayingThrough], [seirenPlayingThrough, fx, fxFeeder]] {
+            let hardware = FakeAudioHardware(devices: devices, clock: clock)
+            let settings = Settings(try makeDefaults())
+            let engine = makeEngine(on: hardware, settings: settings)
+            engine.level = 0
+
+            engine.setMode(.always)
+            XCTAssertEqual(engine.state, .running)
+            clock.advance(by: 10)
+            XCTAssertEqual(playThroughCalls(hardware), [], "a monitor at level 0 leaves the microphone alone")
+            XCTAssertEqual(settings.playThroughToRestore, [])
+
+            engine.level = 0.2
+            XCTAssertEqual(playThroughCalls(hardware), [.setPlayThrough(device: seiren.id, on: false)])
+            XCTAssertEqual(settings.playThroughToRestore, [seiren.uid])
+
+            for step: Float in [0.3, 0.6, 1, 0.05] { engine.level = step }
+            clock.advance(by: 10)
+            XCTAssertEqual(playThroughCalls(hardware).count, 1, "steps above 0 write nothing")
+
+            engine.level = 0
+            XCTAssertEqual(playThroughCalls(hardware), [.setPlayThrough(device: seiren.id, on: false),
+                                                        .setPlayThrough(device: seiren.id, on: true)])
+            XCTAssertEqual(settings.playThroughToRestore, [])
+            clock.advance(by: 10)
+            XCTAssertEqual(playThroughCalls(hardware).count, 2)
+
+            assertShutdownLeavesNothing(engine, hardware)
+            XCTAssertEqual(playThroughCalls(hardware).count, 2)
+            XCTAssertEqual(hardware.devices.first { $0.id == seiren.id }?.playThrough, true)
+        }
+    }
+
+    func testMonitorLevelChangesNeverWriteAMicrophoneWhoseOwnMonitoringTheUserTurnedOff() throws {
+        var device = seiren
+        device.playThrough = false
+        let hardware = FakeAudioHardware(devices: [device], clock: clock)
+        let settings = Settings(try makeDefaults())
+        let engine = makeEngine(on: hardware, settings: settings)
+        engine.level = 0
+        engine.setMode(.always)
+        XCTAssertEqual(engine.state, .running)
+
+        for step: Float in [0.4, 0.8, 0, 0.5, 0] { engine.level = step }
+        clock.advance(by: 10)
+        assertShutdownLeavesNothing(engine, hardware)
+        XCTAssertEqual(playThroughCalls(hardware), [])
+        XCTAssertEqual(settings.playThroughToRestore, [])
+        XCTAssertEqual(hardware.devices.map(\.playThrough), [false])
+    }
+
+    func testMicrophoneTheEngineOnlySendsToSeirenFXKeepsItsOwnMonitoring() throws {
+        var otherMic = headset
+        otherMic.playThrough = true
+        var jackless = mini
+        jackless.playThrough = true
+        for device in [otherMic, jackless] {
+            let hardware = FakeAudioHardware(devices: [device, fx, fxFeeder], clock: clock)
+            hardware.recorders = [recorder(on: fx.id)]
+            let engine = makeEngine(on: hardware, settings: Settings(try makeDefaults()))
+            engine.setInputPreference(.device(uid: device.uid))
+            engine.setMode(.always)
+            XCTAssertEqual(engine.state, .running)
+            XCTAssertTrue(engine.isRoutingThroughFX)
+            assertShutdownLeavesNothing(engine, hardware)
+            XCTAssertEqual(playThroughCalls(hardware), [], device.name)
+        }
+    }
+
+    func testMicrophoneUnpluggedWhileMonitoredGetsItsOwnMonitoringBackWhenItReturns() throws {
+        let hardware = FakeAudioHardware(devices: [seirenPlayingThrough], clock: clock)
+        let settings = Settings(try makeDefaults())
+        let engine = makeEngine(on: hardware, settings: settings)
+        engine.setMode(.always)
+        let unplugged = try XCTUnwrap(hardware.devices.first)
+        XCTAssertEqual(unplugged.playThrough, false)
+
+        unplug(unplugged, from: hardware)
+        engine.setMode(.off)
+        XCTAssertEqual(settings.playThroughToRestore, [seiren.uid])
+
+        plug(unplugged, into: hardware)
+        XCTAssertEqual(playThroughCalls(hardware), [.setPlayThrough(device: seiren.id, on: false),
+                                                    .setPlayThrough(device: seiren.id, on: true)])
+        XCTAssertEqual(settings.playThroughToRestore, [])
+        assertShutdownLeavesNothing(engine, hardware)
+    }
+
+    func testMicrophonesOwnMonitoringStaysOffWhileTheRouteMovesToSeirenFX() throws {
+        let hardware = FakeAudioHardware(devices: [seirenPlayingThrough], clock: clock)
+        let engine = makeEngine(on: hardware, settings: Settings(try makeDefaults()))
+        engine.setMode(.always)
+        XCTAssertFalse(engine.isRoutingThroughFX)
+
+        hardware.devices += [fx, fxFeeder]
+        hardware.fireDevicesChanged()
+        XCTAssertTrue(engine.isRoutingThroughFX)
+        XCTAssertEqual(playThroughCalls(hardware), [.setPlayThrough(device: seiren.id, on: false)])
+        assertShutdownLeavesNothing(engine, hardware)
+    }
+
+    func testStalledRouteTurnsTheMicrophonesOwnMonitoringBackOnUntilItRestarts() throws {
+        let hardware = FakeAudioHardware(devices: [seirenPlayingThrough], clock: clock)
+        let engine = makeEngine(on: hardware, settings: Settings(try makeDefaults()))
+        engine.setMode(.always)
+
+        hardware.routeCallbacksFrozen = true
+        clock.advance(by: 6)
+        XCTAssertEqual(engine.state, .failed(kAudioHardwareNotRunningError))
+        XCTAssertEqual(playThroughCalls(hardware), [.setPlayThrough(device: seiren.id, on: false),
+                                                    .setPlayThrough(device: seiren.id, on: true)])
+
+        hardware.routeCallbacksFrozen = false
+        engine.retryNow()
+        XCTAssertEqual(engine.state, .running)
+        XCTAssertEqual(playThroughCalls(hardware).last, .setPlayThrough(device: seiren.id, on: false))
+        assertShutdownLeavesNothing(engine, hardware)
+        XCTAssertEqual(hardware.devices.map(\.playThrough), [true])
+    }
+
+    func testFailureToTurnTheMicrophonesOwnMonitoringBackOnIsRetriedAndLoggedOnce() throws {
+        let hardware = FakeAudioHardware(devices: [seirenPlayingThrough, fx, fxFeeder], clock: clock)
+        hardware.recorders = [recorder(on: fx.id)]
+        let settings = Settings(try makeDefaults())
+        let engine = makeEngine(on: hardware, settings: settings)
+        engine.setMode(.auto)
+        XCTAssertEqual(engine.state, .running)
+
+        // The call ends, and the microphone refuses the change at first.
+        let marker = logMarker()
+        let refused = kAudioHardwareUnspecifiedError
+        hardware.playThroughResults = [refused, refused, refused]
+        hardware.recorders = []
+        hardware.fireRunningStateChanged(on: fx.id)
+        clock.advance(by: 3)
+        XCTAssertEqual(engine.state, .waiting)
+        XCTAssertEqual(settings.playThroughToRestore, [seiren.uid])
+
+        clock.advance(by: 6)
+        XCTAssertEqual(hardware.devices.first { $0.id == seiren.id }?.playThrough, true)
+        XCTAssertEqual(settings.playThroughToRestore, [])
+        let entries = routeLogEntries(since: marker).filter { $0.contains("own monitoring") }
+        XCTAssertEqual(entries, [
+            "microphone's own monitoring could not be turned back on status=\(refused) uid=<private>",
+            "microphone's own monitoring turned back on uid=<private>",
+        ])
+        assertShutdownLeavesNothing(engine, hardware)
+    }
+
+    func testEngineWithoutSettingsLeavesTheMicrophonesOwnMonitoringAlone() {
+        let hardware = FakeAudioHardware(devices: [seirenPlayingThrough], clock: clock)
+        let engine = makeEngine(on: hardware)
+        engine.setMode(.always)
+        XCTAssertEqual(engine.state, .running)
+        assertShutdownLeavesNothing(engine, hardware)
+        XCTAssertEqual(playThroughCalls(hardware), [], "with nowhere to note the change, a crash could not be undone")
+    }
+
     // MARK: Helpers
+
+    /// A Seiren that plays the user's voice back by itself, as the V2 X does by default.
+    private var seirenPlayingThrough: Device {
+        var device = seiren
+        device.playThrough = true
+        return device
+    }
+
+    private func playThroughCalls(_ hardware: FakeAudioHardware) -> [Call] {
+        hardware.calls.filter {
+            if case .setPlayThrough = $0 { true } else { false }
+        }
+    }
+
+    /// Settings stored in the test's own temporary directory; see `SettingsTests`.
+    private func makeDefaults() throws -> UserDefaults {
+        let directory = FileManager.default.temporaryDirectory
+            .appendingPathComponent("SeirenKitTests.MonitorEngineScenarioTests.\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        let suiteName = directory.appendingPathComponent("defaults").path
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suiteName))
+        addTeardownBlock {
+            UserDefaults(suiteName: suiteName)?.removePersistentDomain(forName: suiteName)
+            try FileManager.default.removeItem(at: directory)
+        }
+        return defaults
+    }
 
     /// Runs the route IOProc on one buffer of 0.5, with one output buffer per
     /// stream of the running aggregate, and returns what it wrote to each.
@@ -2163,10 +2426,11 @@ final class MonitorEngineScenarioTests: XCTestCase {
 
     private func makeEngine(on hardware: FakeAudioHardware,
                             preferredBufferFrames: UInt32? = nil,
-                            microphoneAccess: (@MainActor () -> MonitorEngine.MicrophoneAccess)? = nil)
+                            microphoneAccess: (@MainActor () -> MonitorEngine.MicrophoneAccess)? = nil,
+                            settings: Settings? = nil)
         -> MonitorEngine {
         MonitorEngine(preferredBufferFrames: preferredBufferFrames, microphoneAccess: microphoneAccess,
-                      hardware: hardware, clock: clock)
+                      settings: settings, hardware: hardware, clock: clock)
     }
 
     private func fxHardware(defaultOutput: AudioObjectID?) -> FakeAudioHardware {
@@ -2284,7 +2548,7 @@ private extension FakeAudioHardware.Call {
         case .createIOProc(let proc), .startIOProc(let proc), .stopIOProc(let proc), .destroyIOProc(let proc):
             proc.kind == .route
         case .setStreamUsage(let proc, _, _): proc.kind == .route
-        case .setBufferFrameSize: false
+        case .setBufferFrameSize, .setPlayThrough: false
         }
     }
 
@@ -2294,7 +2558,7 @@ private extension FakeAudioHardware.Call {
         case .createIOProc(let proc), .startIOProc(let proc), .stopIOProc(let proc), .destroyIOProc(let proc),
              .setStreamUsage(let proc, _, _):
             proc.kind == .standby
-        case .createAggregate, .destroyAggregate, .setBufferFrameSize: false
+        case .createAggregate, .destroyAggregate, .setBufferFrameSize, .setPlayThrough: false
         }
     }
 }

@@ -163,6 +163,10 @@ See [Monitoring modes](#monitoring-modes) for details.
   The V3 Mini has no headphone side, so it still starts from cold.
 - **Off**: not monitoring.
 
+Some Seirens, such as the V2 X, can play your voice in their own headphone jack (Audio MIDI Setup calls this **Thru**).
+While the app monitors such a mic with Volume above 0, it turns Thru off so you don't hear yourself twice.
+It turns Thru back on when monitoring stops or Volume goes to 0, when you quit, or at the next launch if the app quit unexpectedly.
+
 ### V3 Mini
 
 The Mini has no headphone jack, so there is nothing to monitor into - the app's job for it is the **EQ + noise suppression**, sent to OBS / Zoom / Discord through Seiren FX.
