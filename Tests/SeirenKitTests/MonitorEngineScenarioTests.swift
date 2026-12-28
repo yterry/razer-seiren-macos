@@ -2294,6 +2294,154 @@ final class MonitorEngineScenarioTests: XCTestCase {
         XCTAssertEqual(playThroughCalls(hardware), [], "with nowhere to note the change, a crash could not be undone")
     }
 
+    // MARK: Auto listens to the Seiren itself
+
+    func testAppRecordingTheSeirenStartsAutoWithoutWaitingForThePoll() {
+        let hardware = FakeAudioHardware(devices: [seiren], clock: clock)
+        let engine = makeEngine(on: hardware)
+        let monitor = IOProc(kind: .monitor, device: seiren.id)
+        engine.setMode(.auto)
+        XCTAssertEqual(engine.state, .waiting)
+
+        let before = clock.uptime
+        hardware.recorders = [recorder(on: seiren.id)]
+        hardware.fireRunningStateChanged(on: seiren.id)
+        XCTAssertEqual(clock.uptime, before)
+        XCTAssertEqual(engine.state, .running)
+        XCTAssertEqual(hardware.runningIOProcs, [monitor])
+
+        assertShutdownLeavesNothing(engine, hardware)
+    }
+
+    func testAppOpeningTheSeirenWhileAutoStartsListeningIsFoundAtOnce() {
+        let hardware = FakeAudioHardware(devices: [seiren], clock: clock)
+        let engine = makeEngine(on: hardware)
+        // The app opens the microphone just before the listener is in place,
+        // so no event reports it.
+        let opened = recorder(on: seiren.id)
+        hardware.refusesListener = { [seiren] property in
+            if property == .isRunningSomewhere(seiren.id) { hardware.recorders = [opened] }
+            return false
+        }
+
+        engine.setMode(.auto)
+        XCTAssertEqual(engine.state, .running)
+
+        assertShutdownLeavesNothing(engine, hardware)
+    }
+
+    func testRunningStateEventsOfTheEnginesOwnStartAndStopStartAndStopNothing() {
+        let hardware = FakeAudioHardware(devices: [seiren], clock: clock)
+        let engine = makeEngine(on: hardware)
+        let monitor = IOProc(kind: .monitor, device: seiren.id)
+        engine.setMode(.auto)
+
+        hardware.recorders = [recorder(on: seiren.id)]
+        hardware.fireRunningStateChanged(on: seiren.id)
+        // The engine's own start.
+        hardware.fireRunningStateChanged(on: seiren.id)
+        XCTAssertEqual(engine.state, .running)
+        XCTAssertEqual(lifecycleCalls(hardware), [.createIOProc(monitor), .startIOProc(monitor)])
+
+        // The poll finds the end of the call, because the engine keeps the
+        // device running and so no event reports it.
+        hardware.recorders = []
+        clock.advance(by: 5)
+        XCTAssertEqual(engine.state, .waiting)
+        // The engine's own stop.
+        hardware.fireRunningStateChanged(on: seiren.id)
+        XCTAssertEqual(engine.state, .waiting)
+        XCTAssertEqual(lifecycleCalls(hardware), [.createIOProc(monitor), .startIOProc(monitor),
+                                                  .stopIOProc(monitor), .destroyIOProc(monitor)])
+
+        assertShutdownLeavesNothing(engine, hardware)
+    }
+
+    func testListenerOnTheSeirenIsThereOnlyWhileAutoUsesThatSeiren() {
+        let hardware = FakeAudioHardware(devices: [mini, headset, fx, fxFeeder], clock: clock)
+        hardware.recorders = [recorder(on: fx.id)]
+        let engine = makeEngine(on: hardware)
+        XCTAssertEqual(runningStateListeners(hardware), [fx.id])
+
+        engine.setMode(.auto)
+        XCTAssertEqual(runningStateListeners(hardware), [fx.id, mini.id])
+        engine.setMode(.always)
+        XCTAssertEqual(runningStateListeners(hardware), [fx.id])
+        engine.setMode(.auto)
+        XCTAssertEqual(runningStateListeners(hardware), [fx.id, mini.id])
+        engine.setMode(.off)
+        XCTAssertEqual(runningStateListeners(hardware), [fx.id])
+        engine.setMode(.auto)
+        XCTAssertEqual(runningStateListeners(hardware), [fx.id, mini.id])
+
+        engine.setInputPreference(.device(uid: headset.uid))
+        XCTAssertEqual(engine.activeSource, input(headset, isSeiren: false))
+        XCTAssertEqual(runningStateListeners(hardware), [fx.id])
+        engine.setInputPreference(.automatic)
+        XCTAssertEqual(runningStateListeners(hardware), [fx.id, mini.id])
+
+        unplug(mini, from: hardware)
+        XCTAssertEqual(runningStateListeners(hardware), [fx.id])
+        plug(mini, into: hardware)
+        XCTAssertEqual(engine.activeSource, input(mini, isSeiren: true))
+        XCTAssertEqual(runningStateListeners(hardware), [fx.id, mini.id])
+
+        assertShutdownLeavesNothing(engine, hardware)
+    }
+
+    func testRunningStateEventsDoNotRetryAFailedStandbyStart() {
+        let hardware = FakeAudioHardware(devices: [seiren, fx, fxFeeder], clock: clock)
+        hardware.startResults = Array(repeating: kAudioHardwareNotRunningError, count: 20)
+        let engine = makeEngine(on: hardware)
+        let standby = IOProc(kind: .standby, device: seiren.id)
+        engine.setMode(.auto)
+        XCTAssertFalse(engine.isStandbyRunning)
+        XCTAssertEqual(runningStateListeners(hardware), [fx.id])
+        for _ in 0..<10 { hardware.fireRunningStateChanged(on: seiren.id) }
+        XCTAssertEqual(hardware.calls.filter { $0 == .startIOProc(standby) }.count, 1,
+                       "only the poll may try standby again")
+
+        engine.setStandbyAllowed(false)
+        XCTAssertEqual(runningStateListeners(hardware), [fx.id, seiren.id])
+        engine.setStandbyAllowed(true)
+        XCTAssertEqual(runningStateListeners(hardware), [fx.id])
+
+        assertShutdownLeavesNothing(engine, hardware)
+    }
+
+    func testSeirenFXAndStreamMixAreListenedToInEveryMode() {
+        let streamMix = Device(id: 22, uid: MonitorEngine.streamMixDeviceUID, name: "Seiren Stream Mix",
+                               inputStreams: 1)
+        let hardware = FakeAudioHardware(devices: [seiren, fx, fxFeeder, streamMix], clock: clock)
+        let engine = makeEngine(on: hardware)
+        for mode in [MonitorEngine.Mode.auto, .always, .off] {
+            engine.setMode(mode)
+            XCTAssertEqual(runningStateListeners(hardware), [fx.id, streamMix.id], "\(mode)")
+        }
+
+        engine.setMode(.auto)
+        unplug(seiren, from: hardware)
+        XCTAssertEqual(runningStateListeners(hardware), [fx.id, streamMix.id], "no microphone")
+        unplug(streamMix, from: hardware)
+        XCTAssertEqual(runningStateListeners(hardware), [fx.id])
+
+        assertShutdownLeavesNothing(engine, hardware)
+    }
+
+    func testShutdownRemovesTheListenerOnTheSeiren() {
+        let hardware = FakeAudioHardware(devices: [seiren], clock: clock)
+        let engine = makeEngine(on: hardware)
+        engine.setMode(.auto)
+        XCTAssertEqual(runningStateListeners(hardware), [seiren.id])
+
+        engine.shutdown()
+        XCTAssertEqual(hardware.listenedProperties, [])
+        hardware.recorders = [recorder(on: seiren.id)]
+        hardware.fireRunningStateChanged(on: seiren.id)
+        XCTAssertEqual(engine.state, .stopped)
+        XCTAssertEqual(hardware.calls, [])
+    }
+
     // MARK: Helpers
 
     /// A Seiren that plays the user's voice back by itself, as the V2 X does by default.
@@ -2462,6 +2610,13 @@ final class MonitorEngineScenarioTests: XCTestCase {
 
     private func recorder(on device: AudioObjectID) -> AudioDevices.RecordingProcess {
         AudioDevices.RecordingProcess(pid: 4242, bundleID: "us.zoom.xos", objectID: 900, inputDeviceIDs: [device])
+    }
+
+    /// The devices whose running state the engine listens to.
+    private func runningStateListeners(_ hardware: FakeAudioHardware) -> Set<AudioObjectID> {
+        Set(hardware.listenedProperties.compactMap {
+            if case .isRunningSomewhere(let device) = $0 { device } else { nil }
+        })
     }
 
     private func unplug(_ device: Device, from hardware: FakeAudioHardware) {
