@@ -285,6 +285,21 @@ final class MenuActionTests: XCTestCase {
         XCTAssertNil(rig.items[1].view)
     }
 
+    func testTheLineForAnotherMicrophoneNamesStreamMixOnlyWhileTheStreamMixerIsOn() throws {
+        let rig = try makeApp(devices: [usb, fx, fxFeeder]) { $0.defaultInputID = self.usb.id }
+        try click(Strings.modeAuto, in: rig.items)
+
+        rig.app.toggleMixer()
+        rig.app.menuNeedsUpdate(rig.app.statusMenu)
+        XCTAssertEqual(rig.engine.state, .waiting)
+        XCTAssertEqual(rig.items[1].title, "Starts when an app records from Seiren FX or Seiren Stream Mix")
+
+        rig.app.toggleMixer()
+        rig.app.menuNeedsUpdate(rig.app.statusMenu)
+        XCTAssertEqual(rig.engine.state, .waiting)
+        XCTAssertEqual(rig.items[1].title, "Starts when an app records from Seiren FX")
+    }
+
     func testRunningThroughSeirenFXShowsTheLevelMeter() throws {
         let rig = try makeApp(devices: [seiren, fx, fxFeeder])
         try click(Strings.modeAlways, in: rig.items)

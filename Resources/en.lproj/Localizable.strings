@@ -76,6 +76,9 @@
 /* Menu line */
 "menu.waitingForFXRecording" = "Starts when an app records from Seiren FX";
 
+/* Menu line while the Stream Mixer is on */
+"menu.waitingForFXOrStreamMixRecording" = "Starts when an app records from Seiren FX or Seiren Stream Mix";
+
 /* Menu line */
 "menu.microphoneAccessRequired" = "Microphone access is required";
 
@@ -395,7 +398,7 @@
 "welcome.title" = "Seiren runs in the menu bar";
 
 /* First launch dialog */
-"welcome.message" = "Seiren has no window and no Dock icon. Click the microphone icon in the menu bar to change its settings.\n\nAuto is the recommended mode. It runs headphone monitoring and voice processing only while another app is using the microphone, such as during a call. macOS asks for microphone access the first time a mode is turned on.";
+"welcome.message" = "Seiren has no window and no Dock icon. Click the microphone icon in the menu bar to change its settings.\n\nAuto is the recommended mode. On macOS 14 or later it runs headphone monitoring and voice processing only while another app is using the microphone, such as during a call; on macOS 13 it runs whenever the Seiren is connected. macOS asks for microphone access the first time a mode is turned on.";
 
 /* First launch dialog button */
 "welcome.turnOnAuto" = "Turn on Auto";
@@ -461,7 +464,7 @@
 "driver.notLoaded.message" = "The driver is at:\n%@\n\nRestart the Mac to load it.";
 
 /* Error dialog; %@ is why the install failed */
-"driver.installFailed" = "Couldn't install Seiren FX:\n%@\n\nYou can also install it manually with scripts/install-driver.sh.";
+"driver.installFailed" = "Couldn't install Seiren FX:\n%@";
 
 /* Error dialog; %@ is why the uninstall failed */
 "driver.uninstallFailed" = "Couldn't uninstall Seiren FX:\n%@";
