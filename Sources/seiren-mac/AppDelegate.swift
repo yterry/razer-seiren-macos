@@ -553,10 +553,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, MonitorEngineDelegate,
         }
     }
 
-    @objc private func systemDidWake() {
+    @objc func systemDidWake() {
         EventLog.shared.log(category: .system, message: "system woke")
         systemAsleep = false
         updateStandbyAllowed()
+        // The clock behind the wait after a failed start stops during sleep, so
+        // the rest of that wait would still be ahead.
+        engine.retryNow()
+        mixer.retryNow()
         lighting.reassert()
     }
 
