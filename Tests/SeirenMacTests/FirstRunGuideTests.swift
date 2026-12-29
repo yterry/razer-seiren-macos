@@ -14,6 +14,11 @@ final class FirstRunGuideTests: XCTestCase {
                              "Missing README section: \(title)")
     }
 
+    private func subsection(_ title: String, of section: String) throws -> String {
+        try XCTUnwrap(section.components(separatedBy: "\n### ").dropFirst().first { $0.hasPrefix(title) },
+                      "Missing README subsection: \(title)")
+    }
+
     func testFirstRunAndSupportNameTheVisibleActions() throws {
         for (title, actions) in [
             ("First run", [Strings.modeAlways, Strings.modeAuto, Strings.welcomeTurnOnAuto,
@@ -27,6 +32,43 @@ final class FirstRunGuideTests: XCTestCase {
                 XCTAssertTrue(visibleText.contains(action), "\(title) should name ‘\(action)’")
             }
         }
+    }
+
+    /// Installing Seiren FX turns nothing on, so each install option names the mic to pick, the modes and the effects.
+    func testInstallOptionsSayWhatIsStillOff() throws {
+        let install = try section("Install")
+        let optionA = try subsection("Option A", of: install)
+        let optionB = try subsection("Option B", of: install)
+        let step3 = try XCTUnwrap(optionB.components(separatedBy: "\n3. ").dropFirst().first?
+                                    .components(separatedBy: "\n\n").first, "Missing step 3 of Option B")
+        for (place, markdown) in [("Option A", optionA), ("Option B, step 3", step3)] {
+            let visibleText = String(try AttributedString(markdown: markdown).characters)
+            for text in ["pick Seiren FX as the mic", Strings.modeOff, Strings.modeAuto, Strings.modeAlways,
+                         Strings.voiceEqualizer, Strings.eqPresetName(.flat), Strings.voiceNoiseSuppression,
+                         Strings.voiceNoiseSuppressionGate, Strings.voiceNoiseSuppressionStudio] {
+                XCTAssertTrue(visibleText.contains(text), "\(place) should name ‘\(text)’")
+            }
+        }
+    }
+
+    func testHearNothingEntryNamesTheMute() throws {
+        let entry = try subsection("Monitoring is on but I hear nothing", of: section("Troubleshooting"))
+        XCTAssertTrue(entry.contains("tap-to-mute"), "The entry should name the mic's mute")
+    }
+
+    /// Both issue forms ask for the same pasted report, so both say the same about what it can contain.
+    func testIssueFormsGiveTheSameDiagnosticsWarning() throws {
+        let warnings = try ["bug.yml", "device-report.yml"].map { name in
+            let form = try String(contentsOf: readme.deletingLastPathComponent()
+                                    .appendingPathComponent(".github/ISSUE_TEMPLATE/" + name), encoding: .utf8)
+            let field = try XCTUnwrap(form.components(separatedBy: "\n  - type: ")
+                                        .first { $0.contains("\n    id: diagnostics\n") }, "Missing Diagnostics in \(name)")
+            let found = field.components(separatedBy: "\n").map { $0.trimmingCharacters(in: .whitespaces) }
+                .filter { $0.hasPrefix("Review the text before posting") }
+            XCTAssertEqual(found.count, 1, "Expected one warning in the Diagnostics field of \(name)")
+            return found
+        }
+        XCTAssertEqual(warnings[0], warnings[1])
     }
 
     /// Every text Troubleshooting quotes, such as "Couldn't start audio", is one the

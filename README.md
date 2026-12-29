@@ -79,6 +79,9 @@ Then open **Seiren** from `/Applications`.
 It appears as a microphone icon (🎙) in the menu bar, with no window and no Dock icon; [First run](#first-run) covers what to do next.
 macOS asks for microphone access when you first enable monitoring.
 To unlock the **EQ and noise suppression** - and send the *processed* voice to other apps - open **🎙 → Voice ▸ Install Seiren FX…** once; it installs the bundled audio device and asks for your password (a one-time admin prompt).
+Then pick **Seiren FX** as the mic in those apps.
+With the mode **Off**, nothing reaches Seiren FX: choose **Auto &mdash; only while an app uses the mic** (or **On &mdash; always**).
+Both effects also start off: turn on **Voice ▸ Equalizer** and pick a preset other than **Flat**, or pick **Reduce noise (gate)** or **Studio Denoise (RNNoise)** under **Voice ▸ Noise suppression**.
 See [Creator features](#voice-eq--and-making-other-apps-hear-it-seiren-fx).
 
 ### Option B — download the app (no Xcode needed)
@@ -89,6 +92,8 @@ See [Creator features](#voice-eq--and-making-other-apps-hear-it-seiren-fx).
    Follow [First run](#first-run) to start monitoring from the menu bar.
 3. **To process what other apps record** (EQ + noise suppression in OBS / Zoom / Discord), open the 🎙 menu → **Voice ▸ Install Seiren FX…** and enter your password once - that installs the bundled virtual audio device.
    Then pick **Seiren FX** as the mic in those apps.
+   With the mode **Off**, nothing reaches Seiren FX: choose **Auto &mdash; only while an app uses the mic** (or **On &mdash; always**).
+   Both effects also start off: turn on **Voice ▸ Equalizer** and pick a preset other than **Flat**, or pick **Reduce noise (gate)** or **Studio Denoise (RNNoise)** under **Voice ▸ Noise suppression**.
    (Headphone monitoring works without this; the EQ and denoise need it - see [Creator features](#voice-eq--and-making-other-apps-hear-it-seiren-fx).)
 
 To build the app yourself, see [Building from source](#building-from-source).
@@ -443,6 +448,7 @@ Click the microphone icon in the menu bar and look near the bottom of the menu.
 - The first line of the menu should say "Monitoring:" and the Seiren's name.
 - Plug your headphones into the **Seiren's** jack, not the Mac's.
 - Drag the **Volume** slider up.
+- Check that the mic is not muted with its tap-to-mute sensor.
 - From a source checkout: `swift run seiren-probe monitor swmon 0.9` runs the diagnostic tool's own copy of the app's direct monitor until you press Return.
 
 ### Turn off Auto's standby
