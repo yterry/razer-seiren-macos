@@ -261,14 +261,21 @@ final class EQEngineTests: XCTestCase {
             processMono(&impulse, bank: bank)
         }
         eq.setEnabled(false)
-        // Only the broadcast bank processes this block. Both banks must reset.
-        let input: [Float] = [-0.0, 0.25, -1]
-        var bypassed = input
-        processMono(&bypassed, bank: 1)
-        XCTAssertEqual(bypassed.map(\.bitPattern), input.map(\.bitPattern))
+        let silentFade = [Float](repeating: 0, count: 480)
+        for bank: Int32 in [0, 1] {
+            var fadeOut = silentFade
+            processMono(&fadeOut, bank: bank)
+            let input: [Float] = [-0.0, 0.25, -1]
+            var bypassed = input
+            processMono(&bypassed, bank: bank)
+            XCTAssertEqual(bypassed.map(\.bitPattern), input.map(\.bitPattern))
+        }
 
         eq.setEnabled(true)
         for bank: Int32 in [0, 1] {
+            var fadeIn = silentFade
+            processMono(&fadeIn, bank: bank)
+            XCTAssertEqual(fadeIn, silentFade, "filter history in bank \(bank)")
             var tail = silence
             processMono(&tail, bank: bank)
             XCTAssertEqual(tail, freshSilence, "filter history in bank \(bank)")
@@ -363,11 +370,18 @@ final class EQEngineTests: XCTestCase {
         XCTAssertEqual(studio.count, broadcast.count)
         // The switch falls on a peak of the tone. Short blocks keep the rounding
         // differences between fused and separate multiply-adds from adding up.
-        let input = sine(1000, amplitude: 0.1, count: 264)
+        let input = sine(1000, amplitude: 0.1, count: 744)
         let before = Array(input[..<132]), after = Array(input[132...])
+        // Studio keeps its history while it fades out, and Broadcast starts
+        // from none. The last 132 samples are Broadcast alone.
         var history = [Float](repeating: 0, count: studio.count / 5 * 2)
-        let expected = eqOnly(before, sections: studio, history: &history)
-            + eqOnly(after, sections: broadcast, history: &history)
+        let beforeSwitch = eqOnly(before, sections: studio, history: &history)
+        let fadingOut = eqOnly(after, sections: studio, history: &history)
+        let fadingIn = eqOnly(after, sections: broadcast)
+        let expected = beforeSwitch + zip(fadingOut, fadingIn).enumerated().map { i, pair in
+            let share = min(Float(i) / 480, 1)
+            return pair.0 * (1 - share) + pair.1 * share
+        }
 
         for bank: Int32 in [0, 1] {
             publish(studio)
@@ -378,6 +392,353 @@ final class EQEngineTests: XCTestCase {
             processMono(&second, bank: bank)
             let error = zip(first + second, expected).map { abs($0 - $1) }.max()!
             XCTAssertLessThanOrEqual(error, 0.00001, "bank \(bank)")
+        }
+    }
+
+    // MARK: Switching the Equalizer
+
+    /// The Equalizer's settings, with nil for Off.
+    private static let settings: [EQPreset?] = [nil, .podcast, .studio, .broadcast]
+
+    private static let switches: [(from: EQPreset?, to: EQPreset?)] = settings.flatMap { from in
+        settings.filter { $0 != from }.map { (from, $0) }
+    }
+
+    private func name(_ setting: EQPreset?) -> String { setting?.name ?? "Off" }
+
+    private static func amplitude(dBFS: Double) -> Float { Float(pow(10, dBFS / 20)) }
+
+    /// Plays a tone into the mic of the real `routeIOProc` in 128-frame buffers
+    /// and records what the headphones and Seiren FX get. The monitor level is
+    /// 1, so without the Equalizer both outputs equal the tone.
+    @MainActor
+    private final class ToneRoute {
+        static let frames = 128
+        let engine: MonitorEngine
+        private let input = AudioBufferList.allocate(maximumBuffers: 1)
+        private let output = AudioBufferList.allocate(maximumBuffers: 2)
+        private var rate = 48000.0, frequency = 200.0, amplitude: Float = 0
+        /// Frames of the tone played so far.
+        private(set) var position = 0
+
+        init(engine: MonitorEngine) {
+            self.engine = engine
+            engine.level = 1
+            gMonitorEnabled = true
+            gMonitorOutBuffers = 1
+            func buffer() -> AudioBuffer {
+                let samples = UnsafeMutablePointer<Float>.allocate(capacity: Self.frames)
+                samples.initialize(repeating: 0, count: Self.frames)
+                return AudioBuffer(mNumberChannels: 1, mDataByteSize: UInt32(Self.frames * MemoryLayout<Float>.size),
+                                   mData: samples)
+            }
+            input[0] = buffer()
+            output[0] = buffer()
+            output[1] = buffer()
+        }
+
+        func free() {
+            for buffer in Array(input) + Array(output) { buffer.mData?.deallocate() }
+            input.unsafeMutablePointer.deallocate()
+            output.unsafeMutablePointer.deallocate()
+        }
+
+        func set(_ setting: EQPreset?) {
+            if let setting { engine.setEQPreset(setting) }
+            engine.setEQEnabled(setting != nil)
+        }
+
+        /// Starts the route over with `setting`, `position` frames into the tone.
+        func start(_ setting: EQPreset?, rate: Double, frequency: Double, amplitude: Float, position: Int = 0) {
+            (self.rate, self.frequency, self.amplitude, self.position) = (rate, frequency, amplitude, position)
+            set(setting)
+            engine.configureSampleRate(rate)   // also resets the DSP
+            MonitorEngine.ensureScratch()
+        }
+
+        /// Plays whole buffers for at least `seconds`: [headphones, Seiren FX].
+        func play(seconds: Double) -> [[Float]] {
+            play(buffers: Int((seconds * rate / Double(Self.frames)).rounded(.up)))
+        }
+
+        func play(buffers: Int) -> [[Float]] {
+            let mic = input[0].mData!.assumingMemoryBound(to: Float.self)
+            var heard: [[Float]] = [[], []]
+            var time = AudioTimeStamp()
+            for _ in 0..<buffers {
+                for f in 0..<Self.frames {
+                    let cycles = frequency * Double(position + f) / rate
+                    mic[f] = Float(sin(2 * Double.pi * cycles)) * amplitude
+                }
+                position += Self.frames
+                XCTAssertEqual(routeIOProc(0, &time, input.unsafePointer, &time,
+                                           output.unsafeMutablePointer, &time, nil), noErr)
+                for i in 0..<2 {
+                    let samples = output[i].mData!.assumingMemoryBound(to: Float.self)
+                    heard[i].append(contentsOf: UnsafeBufferPointer(start: samples, count: Self.frames))
+                }
+            }
+            return heard
+        }
+    }
+
+    @MainActor
+    private func makeToneRoute() -> ToneRoute {
+        let route = ToneRoute(engine: makeGateEngine())
+        addTeardownBlock { @MainActor in
+            route.free()
+            gMonitorOutBuffers = 1
+        }
+        return route
+    }
+
+    private func largestStep(_ samples: [Float]) -> Float {
+        samples.withUnsafeBufferPointer { s in
+            var largest: Float = 0
+            for i in 1..<s.count { largest = max(largest, abs(s[i] - s[i - 1])) }
+            return largest
+        }
+    }
+
+    private func largestDifference(_ a: ArraySlice<Float>, _ b: ArraySlice<Float>) -> Float {
+        XCTAssertEqual(a.count, b.count)
+        return zip(a, b).map { abs($0 - $1) }.max() ?? .infinity
+    }
+
+    /// The largest step between two samples in the 60 ms after the first of the
+    /// changes `to`, which come one buffer apart, divided by the largest step
+    /// the settled tone makes with any of the settings involved. 1 is no click
+    /// at all. The worst of 16 positions of the tone at the change, for
+    /// [headphones, Seiren FX].
+    @MainActor
+    private func clickRatios(on route: ToneRoute, from: EQPreset?, to: [EQPreset?],
+                             frequency: Double, rate: Double) -> [Float] {
+        let amplitude = Self.amplitude(dBFS: -12)
+        var settled: [Float] = [0, 0]
+        for setting in [from] + to {
+            route.start(setting, rate: rate, frequency: frequency, amplitude: amplitude)
+            _ = route.play(seconds: 0.1)
+            settled = zip(settled, route.play(seconds: 0.03).map(largestStep)).map { max($0, $1) }
+        }
+        var worst: [Float] = [0, 0]
+        for phase in 0..<16 {
+            let offset = Int((rate / frequency * Double(phase) / 16).rounded())
+            route.start(from, rate: rate, frequency: frequency, amplitude: amplitude, position: offset)
+            var heard = route.play(seconds: 0.04).map { [$0.last!] }
+            for (i, setting) in to.enumerated() {
+                route.set(setting)
+                let part = i < to.count - 1 ? route.play(buffers: 1) : route.play(seconds: 0.06)
+                for output in 0..<2 { heard[output] += part[output] }
+            }
+            for output in 0..<2 { worst[output] = max(worst[output], largestStep(heard[output]) / settled[output]) }
+        }
+        return worst
+    }
+
+    @MainActor
+    func testSwitchingTheEqualizerMakesNoClick() {
+        let route = makeToneRoute()
+        for rate in [48000.0, 96000] {
+            for (from, to) in Self.switches {
+                for frequency in [100.0, 200, 1000, 3000] {
+                    let ratios = clickRatios(on: route, from: from, to: [to], frequency: frequency, rate: rate)
+                    for (ratio, output) in zip(ratios, ["headphones", "Seiren FX"]) {
+                        XCTAssertLessThanOrEqual(ratio, 1.2, "\(name(from)) to \(name(to)), "
+                            + "\(frequency) Hz at \(rate) Hz, \(output)")
+                    }
+                }
+            }
+        }
+    }
+
+    /// Three changes within one 10 ms fade, with a buffer on both outputs after
+    /// each, so that every publish after the first frees a block that was in
+    /// use. The address sanitizer then finds a fade that still reads one.
+    @MainActor
+    func testThreeChangesWithinAFadeMakeNoClickAndTheLastOneStays() {
+        let route = makeToneRoute()
+        let warm = EQPreset(name: "Warm", bands: [EQBand(type: .lowShelf, freq: 200, gainDB: 6)])
+        let changes: [EQPreset] = [.podcast, .studio, .broadcast]
+        for rate in [48000.0, 96000] {
+            for frequency in [100.0, 200, 1000, 3000] {
+                let ratios = clickRatios(on: route, from: warm, to: changes, frequency: frequency, rate: rate)
+                for (ratio, output) in zip(ratios, ["headphones", "Seiren FX"]) {
+                    XCTAssertLessThanOrEqual(ratio, 1.2, "\(frequency) Hz at \(rate) Hz, \(output)")
+                }
+            }
+
+            let amplitude = Self.amplitude(dBFS: -12)
+            route.start(warm, rate: rate, frequency: 200, amplitude: amplitude)
+            _ = route.play(seconds: 0.04)
+            // Broadcast arrives during the 10 ms fade to Podcast, so the banks
+            // take it up from cleared state with the first buffer after that
+            // fade. A Broadcast started there runs the same filters on the same
+            // state and input, where one that played longer would differ by
+            // float rounding of up to 0.0001 at 96 kHz.
+            let fadeBuffers = Int((rate * 0.01 / Double(ToneRoute.frames)).rounded(.up))
+            let takeUp = route.position + fadeBuffers * ToneRoute.frames
+            for change in changes {
+                route.set(change)
+                _ = route.play(buffers: 1)
+            }
+            _ = route.play(seconds: 0.1)
+            let position = route.position
+            let last = route.play(seconds: 0.02)
+            route.start(.broadcast, rate: rate, frequency: 200, amplitude: amplitude, position: takeUp)
+            while route.position < position { _ = route.play(buffers: 1) }
+            let broadcast = route.play(seconds: 0.02)
+            for output in 0..<2 {
+                XCTAssertLessThanOrEqual(largestDifference(last[output][...], broadcast[output][...]), 0.0001,
+                                         "\(rate) Hz, output \(output)")
+            }
+        }
+    }
+
+    func testABankThatPlaysAloneTakesUpASecondChange() {
+        func tone(from start: Int, count: Int) -> [Float] {
+            Array(sine(200, amplitude: 0.25, count: start + count)[start...])
+        }
+        publish(EQCoefficients.sections(.podcast, sampleRate: fs))
+        var podcast = tone(from: 0, count: 1000)
+        processMono(&podcast, bank: 1)
+        publish(EQCoefficients.sections(.studio, sampleRate: fs))
+        var studio = tone(from: 1000, count: 1000)
+        processMono(&studio, bank: 1)
+        publish(EQCoefficients.sections(.broadcast, sampleRate: fs))
+        var broadcast = tone(from: 2000, count: 6000)
+        processMono(&broadcast, bank: 1)
+
+        seiren_dsp_reset()
+        var fresh = tone(from: 2000, count: 6000)
+        processMono(&fresh, bank: 1)
+        XCTAssertLessThanOrEqual(largestDifference(broadcast[4800...], fresh[4800...]), 0.0001)
+    }
+
+    @MainActor
+    func testASwitchSettlesToTheNewEqualizerWithin100Milliseconds() {
+        let route = makeToneRoute()
+        for (from, to) in Self.switches {
+            for amplitude in [Self.amplitude(dBFS: -12), 1] {
+                route.start(from, rate: fs, frequency: 200, amplitude: amplitude)
+                _ = route.play(seconds: 0.04)
+                let change = route.position
+                route.set(to)
+                let switched = route.play(seconds: 0.12)
+                route.start(to, rate: fs, frequency: 200, amplitude: amplitude, position: change)
+                let fresh = route.play(seconds: 0.12)
+                for output in 0..<2 {
+                    XCTAssertLessThanOrEqual(
+                        largestDifference(switched[output][4800...], fresh[output][4800...]), 0.0001,
+                        "\(name(from)) to \(name(to)) at \(amplitude), output \(output)")
+                }
+            }
+        }
+    }
+
+    func testPublishingTheSameCoefficientsAgainChangesNothing() {
+        let podcast = EQCoefficients.sections(.podcast, sampleRate: fs)
+        let broadcast = EQCoefficients.sections(.broadcast, sampleRate: fs)
+        // Loud enough for the limiter to hold the level down throughout.
+        let tone = sine(4000, amplitude: 0.9, count: 40 * 128)
+        func play(republishing: Bool) -> [[UInt32]] {
+            publish(podcast)
+            seiren_dsp_reset()
+            var out: [[UInt32]] = [[], []]
+            for buffer in 0..<40 {
+                // The switch comes at buffer 20, so some of the repeats fall in its fade.
+                if republishing || buffer == 20 { publish(buffer < 20 ? podcast : broadcast) }
+                for bank in 0..<2 {
+                    var block = Array(tone[(buffer * 128)..<((buffer + 1) * 128)])
+                    processMono(&block, bank: Int32(bank))
+                    out[bank] += block.map(\.bitPattern)
+                }
+            }
+            return out
+        }
+        XCTAssertEqual(play(republishing: true), play(republishing: false))
+    }
+
+    @MainActor
+    func testAFadeStaysBelowTheLimiterCeiling() {
+        let route = makeToneRoute()
+        for (from, to) in Self.switches {
+            // Off has no limiter, so with it the input stays at the ceiling.
+            let amplitude = from == nil || to == nil ? ceiling : 1
+            for frequency in [200.0, 4000] {
+                route.start(from, rate: fs, frequency: frequency, amplitude: amplitude)
+                _ = route.play(seconds: 0.04)
+                route.set(to)
+                for (output, heard) in route.play(seconds: 0.02).enumerated() {
+                    XCTAssertLessThanOrEqual(heard.map(abs).max()!, ceiling + 0.000001,
+                                             "\(name(from)) to \(name(to)), \(frequency) Hz, output \(output)")
+                }
+            }
+        }
+    }
+
+    func testAResetDuringAFadeLeavesNoTraceOfTheOldEqualizer() {
+        let tone = sine(200, amplitude: 0.9, count: 1024)
+        for new in [EQCoefficients.sections(.podcast, sampleRate: fs), []] {
+            publish(new)
+            seiren_dsp_reset()
+            var fresh = tone
+            processMono(&fresh, bank: 0)
+
+            publish(EQCoefficients.sections(.broadcast, sampleRate: fs))
+            seiren_dsp_reset()
+            for bank: Int32 in [0, 1] {
+                var block = tone
+                processMono(&block, bank: bank)
+            }
+            publish(new)
+            for bank: Int32 in [0, 1] {
+                var block = Array(tone[..<128])
+                processMono(&block, bank: bank)
+            }
+            seiren_dsp_reset()
+            for bank: Int32 in [0, 1] {
+                var after = tone
+                processMono(&after, bank: bank)
+                XCTAssertEqual(after.map(\.bitPattern), fresh.map(\.bitPattern),
+                               "bank \(bank), \(new.count / 5) sections")
+            }
+        }
+    }
+
+    func testOffPassesEverySampleThroughOnceItHasFadedIn() {
+        for bank: Int32 in [0, 1] {
+            publish(EQCoefficients.sections(.broadcast, sampleRate: fs))
+            seiren_dsp_reset()
+            var loud = sine(200, amplitude: 1, count: 1024)
+            processMono(&loud, bank: bank)
+            publish([])
+            var fade = sine(200, amplitude: 1, count: 480)
+            processMono(&fade, bank: bank)
+            let input: [Float] = [-0.0, 0.1, 1, -1, 1.5, .leastNonzeroMagnitude] + sine(3000, amplitude: 1, count: 1024)
+            var out = input
+            processMono(&out, bank: bank)
+            XCTAssertEqual(out.map(\.bitPattern), input.map(\.bitPattern), "bank \(bank)")
+        }
+    }
+
+    func testTheFadeIsLinearAndTakesTenMillisecondsAtEveryRate() {
+        addTeardownBlock { seiren_dsp_set_sample_rate(48000) }
+        for (rate, length) in [(48000.0, 480), (96000, 960)] {
+            seiren_dsp_set_sample_rate(rate)
+            for bank: Int32 in [0, 1] {
+                publish(unity)
+                seiren_dsp_reset()
+                var before: [Float] = [0.5]
+                processMono(&before, bank: bank)
+                publish([0.5, 0, 0, 0, 0])
+                var fade = [Float](repeating: 0.5, count: length + 100)
+                processMono(&fade, bank: bank)
+                XCTAssertEqual(fade.firstIndex(of: 0.25), length, "\(rate) Hz, bank \(bank)")
+                for (i, sample) in fade.enumerated() {
+                    let expected = 0.5 - 0.25 * min(Float(i) / Float(length), 1)
+                    XCTAssertEqual(sample, expected, accuracy: 0.000001, "sample \(i) at \(rate) Hz")
+                }
+            }
         }
     }
 

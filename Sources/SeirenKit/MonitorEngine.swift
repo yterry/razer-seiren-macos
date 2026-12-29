@@ -204,13 +204,13 @@ nonisolated(unsafe) let routeIOProc: AudioDeviceIOProc = {
     if gMonitorEnabled && monitorBuffers > 0 {
         var m = 0
         while m < frames { monBuf[m] = fxBuf[m]; m += 1 }
-        seiren_dsp_process_mono(monBuf, Int32(frames), 0)    // no-op if EQ off
+        seiren_dsp_process_mono(monBuf, Int32(frames), 0)    // no-op once EQ off has faded in
     }
 
     // Broadcast branch (what apps record via SeirenFX): Studio denoise then EQ.
     // The ~30 ms Studio latency lives here only. Independent EQ state bank 1.
     seiren_dsp_studio_process(fxBuf, Int32(frames), seiren_route_studio_96k())  // no-op if Studio off
-    seiren_dsp_process_mono(fxBuf, Int32(frames), 1)        // no-op if EQ off
+    seiren_dsp_process_mono(fxBuf, Int32(frames), 1)        // no-op once EQ off has faded in
 
     let level = seiren_route_monitor_level()
     let lastLevel = gRouteLastLevel < 0 ? level : gRouteLastLevel
