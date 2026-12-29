@@ -236,6 +236,28 @@ final class MixerMenuTests: XCTestCase {
         try assertRowsAreShown(rig)
     }
 
+    func testAddAppSavesTheAppWithDesktopAudiosLevelAndMute() async throws {
+        let rig = try await makeApp()
+        let desktop = rig.app.mixerRows[1]
+        let slider = try XCTUnwrap(desktop.subviews.compactMap { $0 as? PercentSlider }.first)
+        let mute = try XCTUnwrap(desktop.subviews.compactMap { $0 as? NSButton }.first)
+        slider.doubleValue = 0.25
+        slider.sendAction(slider.action, to: slider.target)
+        mute.sendAction(mute.action, to: mute.target)
+        let choices = AppDelegate.addAppMenu(appChannels: [], runningApps: [
+            App(bundleIdentifier: "com.example.music", localizedName: "Music"),
+        ], target: rig.app)
+
+        try click(try XCTUnwrap(choices.items.first))
+        await menuUpdate()
+
+        let expected = MixerEngine.Channel(source: .app(bundleID: "com.example.music"), name: "Music",
+                                           level: 0.25, muted: true)
+        XCTAssertEqual(rig.savedChannels.count, 3)
+        XCTAssertEqual(rig.savedChannels.last, expected)
+        XCTAssertEqual(rig.app.mixerRows.last?.channel, expected)
+    }
+
     func testTurningTheMixerOffAndOnRebuildsTheSubmenu() async throws {
         let rig = try await makeApp()
         let rows = rig.app.mixerRows
