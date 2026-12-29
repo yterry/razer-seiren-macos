@@ -6,21 +6,24 @@ build:
 	swift build -c release
 
 ## test-scripts: every check that needs no XCTest, so it runs with only the Command Line Tools.
+## scripts/run-checks.sh runs them four at a time.
 test-scripts:
-	bash scripts/test-package.sh
-	bash scripts/test-notarize.sh
-	bash scripts/test-release-checksum.sh
-	bash scripts/test-release-notes.sh
-	bash scripts/test-release-version.sh
-	bash scripts/test-verify-release.sh
-	bash scripts/test-notices.sh
-	bash scripts/test-update-tap.sh
-	bash scripts/test-check-driver-version.sh
-	bash scripts/check-driver-version.sh
-	bash scripts/test-driver-scripts.sh
-	bash scripts/test-driver.sh
-	bash scripts/test-device-registry.sh
-	bash scripts/test-makefile.sh
+	bash scripts/run-checks.sh \
+	  scripts/test-package.sh \
+	  scripts/test-notarize.sh \
+	  scripts/test-release-checksum.sh \
+	  scripts/test-release-notes.sh \
+	  scripts/test-release-version.sh \
+	  scripts/test-verify-release.sh \
+	  scripts/test-notices.sh \
+	  scripts/test-update-tap.sh \
+	  scripts/test-check-driver-version.sh \
+	  scripts/check-driver-version.sh \
+	  scripts/test-driver-scripts.sh \
+	  scripts/test-driver.sh \
+	  scripts/test-device-registry.sh \
+	  scripts/test-makefile.sh \
+	  scripts/test-run-checks.sh
 
 test: test-scripts
 	swift test
