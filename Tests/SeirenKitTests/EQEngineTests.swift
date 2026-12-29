@@ -570,6 +570,13 @@ final class EQEngineTests: XCTestCase {
             let amplitude = Self.amplitude(dBFS: -12)
             route.start(warm, rate: rate, frequency: 200, amplitude: amplitude)
             _ = route.play(seconds: 0.04)
+            // Broadcast arrives during the 10 ms fade to Podcast, so the banks
+            // take it up from cleared state with the first buffer after that
+            // fade. A Broadcast started there runs the same filters on the same
+            // state and input, where one that played longer would differ by
+            // float rounding of up to 0.0001 at 96 kHz.
+            let fadeBuffers = Int((rate * 0.01 / Double(ToneRoute.frames)).rounded(.up))
+            let takeUp = route.position + fadeBuffers * ToneRoute.frames
             for change in changes {
                 route.set(change)
                 _ = route.play(buffers: 1)
@@ -577,7 +584,7 @@ final class EQEngineTests: XCTestCase {
             _ = route.play(seconds: 0.1)
             let position = route.position
             let last = route.play(seconds: 0.02)
-            route.start(.broadcast, rate: rate, frequency: 200, amplitude: amplitude)
+            route.start(.broadcast, rate: rate, frequency: 200, amplitude: amplitude, position: takeUp)
             while route.position < position { _ = route.play(buffers: 1) }
             let broadcast = route.play(seconds: 0.02)
             for output in 0..<2 {
