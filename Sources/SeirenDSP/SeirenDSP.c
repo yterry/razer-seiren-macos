@@ -69,8 +69,12 @@ typedef struct {
 
 // The coefficient handoff. No current block ⇒ EQ disabled (passthrough).
 static rt_handoff g_eq;
+// Audio thread only: a copy of the block it last adopted, no sections for a
+// bypass. The state banks below take it up from here, each in its own time.
+static eq_block g_eq_newest;
 
-// Per-channel, per-section biquad state (Direct Form II Transposed): z1, z2.
+// Per-channel, per-section biquad state (Direct Form II Transposed) of
+// seiren_dsp_process: z1, z2.
 // Owned exclusively by the RT thread, which zeroes it when it adopts an EQ bypass
 // and zeroes the unused sections when it adopts an EQ with fewer of them
 // (seiren_dsp_reset also zeroes it, between IO cycles). Fixed storage ⇒ no
@@ -230,12 +234,35 @@ static float limiter_clamp(float s)
     return fmaxf(-LIMITER_CEILING, fminf(LIMITER_CEILING, s));
 }
 
-// One limiter per filter-state bank, owned by the RT thread like g_z.
+// The limiter of seiren_dsp_process, owned by the RT thread like g_z.
 // The device sample rate sets the release between IO cycles.
-_Static_assert(SEIREN_DSP_MAX_CHANNELS == 2, "one initializer per state bank");
-static peak_limiter g_limiter[SEIREN_DSP_MAX_CHANNELS] = {
-    {1, LIMITER_RELEASE_48K}, {1, LIMITER_RELEASE_48K},
-};
+static peak_limiter g_limiter = {1, LIMITER_RELEASE_48K};
+
+// --- Mono EQ state banks -------------------------------------------------------
+// A bank crossfades from the EQ it runs to a new one, so that a switch makes no
+// click. Both run side by side for the length of the fade, each with its own
+// filter history and limiter. A bank keeps its own copy of the coefficients,
+// because the publisher may free a replaced block while it still fades out.
+typedef struct {
+    eq_block eq;    // no sections ⇒ passthrough
+    float z[SEIREN_DSP_MAX_SECTIONS][2];
+    peak_limiter limiter;
+} eq_runner;
+
+// Audio thread only, except that seiren_dsp_reset and seiren_dsp_set_sample_rate
+// write it between IO cycles. All zero ⇒ nothing played since the last reset.
+typedef struct {
+    eq_runner runner[2];
+    int current;     // the runner in use, which fades in while a fade runs
+    int started;     // whether the bank played anything since the last reset
+    int fade_length; // samples in the running fade
+    int fade_left;   // samples of it still to come, 0 ⇒ no fade
+} eq_bank;
+
+static eq_bank g_eq_bank[SEIREN_DSP_MAX_CHANNELS];
+
+#define EQ_FADE_SECONDS 0.010
+static int g_eq_fade_length = 480;  // at 48 kHz, until a rate is set
 
 // --- Noise gate --------------------------------------------------------------
 // Params are set off-thread and read on the RT thread as independent relaxed
@@ -337,14 +364,15 @@ void seiren_dsp_publish(const float *coeffs, int nSections)
 static void reset_eq_state(void)
 {
     memset(g_z, 0, sizeof(g_z));
-    for (int c = 0; c < SEIREN_DSP_MAX_CHANNELS; c++) g_limiter[c].gain = 1;
+    g_limiter.gain = 1;
 }
 
 static const eq_block *adopt_eq(void)
 {
     if (!handoff_adopt(&g_eq)) return g_eq.current;
     const eq_block *b = g_eq.current;
-    const int sections = b != NULL ? b->nSections : 0;
+    g_eq_newest = b != NULL ? *b : (eq_block){0};
+    const int sections = g_eq_newest.nSections;
     if (sections == 0 && g_eq_sections > 0) reset_eq_state();
     // Sections the new EQ does not run would keep their history and add it to
     // the output, as a click, when a longer EQ uses them again.
@@ -400,7 +428,7 @@ void seiren_dsp_process(float *interleaved, int frames, int channels)
         }
         // Post-EQ limiter, linked across the frame's channels, so a boost is
         // turned down instead of being cut flat.
-        const float gain = limiter_gain(&g_limiter[0], peak);
+        const float gain = limiter_gain(&g_limiter, peak);
         for (int c = 0; c < channels; c++) {
             float *s = &interleaved[f * channels + c];
             *s = limiter_clamp(*s * gain);
@@ -408,49 +436,87 @@ void seiren_dsp_process(float *interleaved, int frames, int channels)
     }
 }
 
+// Makes the newest EQ the one the bank runs, from cleared state. A running fade
+// finishes first. An EQ equal to the one in use changes nothing.
+static void eq_bank_take_up_newest(eq_bank *bank)
+{
+    if (bank->fade_left > 0) return;
+    if (bank->started) {
+        const eq_block *running = &bank->runner[bank->current].eq;
+        if (memcmp(running, &g_eq_newest, sizeof(g_eq_newest)) == 0) return;
+        bank->current = !bank->current;
+        bank->fade_length = bank->fade_left = g_eq_fade_length;
+    }
+    bank->started = 1;
+    bank->runner[bank->current] = (eq_runner){
+        .eq = g_eq_newest, .limiter = {1, g_limiter.release},
+    };
+}
+
+// One sample through the filters and their limiter.
+static float eq_runner_process(eq_runner *r, float s)
+{
+    const int ns = r->eq.nSections;
+    if (ns <= 0) return s;
+    for (int i = 0; i < ns; i++) {
+        const float b0 = r->eq.c[i][0];
+        const float b1 = r->eq.c[i][1];
+        const float b2 = r->eq.c[i][2];
+        const float a1 = r->eq.c[i][3];
+        const float a2 = r->eq.c[i][4];
+
+        float z1 = r->z[i][0];
+        float z2 = r->z[i][1];
+
+        const float y = b0 * s + z1;
+        z1 = b1 * s - a1 * y + z2;
+        z2 = b2 * s - a2 * y;
+
+        if (z1 < SEIREN_DENORMAL_EPS && z1 > -SEIREN_DENORMAL_EPS) z1 = 0.0f;
+        if (z2 < SEIREN_DENORMAL_EPS && z2 > -SEIREN_DENORMAL_EPS) z2 = 0.0f;
+
+        r->z[i][0] = z1;
+        r->z[i][1] = z2;
+        s = y;
+    }
+    return limiter_clamp(s * limiter_gain(&r->limiter, fabsf(s)));
+}
+
 void seiren_dsp_process_mono(float *x, int frames, int stateIndex)
 {
-    const eq_block *b = adopt_eq();
-    if (b == NULL || b->nSections <= 0 || x == NULL || frames <= 0) return;
+    adopt_eq();
+    if (x == NULL || frames <= 0) return;
     if (stateIndex < 0 || stateIndex >= SEIREN_DSP_MAX_CHANNELS) stateIndex = 0;
 
-    const int ns = b->nSections;
-    for (int f = 0; f < frames; f++) {
-        float s = x[f];
-        for (int i = 0; i < ns; i++) {
-            const float b0 = b->c[i][0];
-            const float b1 = b->c[i][1];
-            const float b2 = b->c[i][2];
-            const float a1 = b->c[i][3];
-            const float a2 = b->c[i][4];
+    eq_bank *bank = &g_eq_bank[stateIndex];
+    eq_bank_take_up_newest(bank);
+    eq_runner *current = &bank->runner[bank->current];
+    eq_runner *previous = &bank->runner[!bank->current];
 
-            float z1 = g_z[stateIndex][i][0];
-            float z2 = g_z[stateIndex][i][1];
-
-            const float y = b0 * s + z1;
-            z1 = b1 * s - a1 * y + z2;
-            z2 = b2 * s - a2 * y;
-
-            if (z1 < SEIREN_DENORMAL_EPS && z1 > -SEIREN_DENORMAL_EPS) z1 = 0.0f;
-            if (z2 < SEIREN_DENORMAL_EPS && z2 > -SEIREN_DENORMAL_EPS) z2 = 0.0f;
-
-            g_z[stateIndex][i][0] = z1;
-            g_z[stateIndex][i][1] = z2;
-            s = y;
-        }
-        x[f] = limiter_clamp(s * limiter_gain(&g_limiter[stateIndex], fabsf(s)));
+    int f = 0;
+    for (; f < frames && bank->fade_left > 0; f++, bank->fade_left--) {
+        const float from = eq_runner_process(previous, x[f]);
+        const float to = eq_runner_process(current, x[f]);
+        const float share = (float)bank->fade_left / (float)bank->fade_length;
+        x[f] = from * share + to * (1 - share);
     }
+    if (current->eq.nSections <= 0) return;  // EQ off → passthrough
+    for (; f < frames; f++) x[f] = eq_runner_process(current, x[f]);
 }
 
 void seiren_dsp_set_sample_rate(double sampleRate)
 {
-    for (int c = 0; c < SEIREN_DSP_MAX_CHANNELS; c++)
-        g_limiter[c].release = limiter_release(sampleRate);
+    g_limiter.release = limiter_release(sampleRate);
+    for (int c = 0; c < SEIREN_DSP_MAX_CHANNELS; c++) {
+        for (int i = 0; i < 2; i++) g_eq_bank[c].runner[i].limiter.release = g_limiter.release;
+    }
+    g_eq_fade_length = (int)lround((sampleRate > 0 ? sampleRate : 48000) * EQ_FADE_SECONDS);
 }
 
 void seiren_dsp_reset(void)
 {
     reset_eq_state();
+    memset(g_eq_bank, 0, sizeof(g_eq_bank));
     memset(g_gate_env, 0, sizeof(g_gate_env));
     memset(g_gate_gain, 0, sizeof(g_gate_gain));
     memset(g_gate_hold, 0, sizeof(g_gate_hold));

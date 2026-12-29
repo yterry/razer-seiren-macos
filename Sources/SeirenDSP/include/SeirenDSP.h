@@ -43,11 +43,13 @@ extern "C" {
 /// @param coeffs    Pointer to (nSections * 5) floats, laid out per section as
 ///                  {b0, b1, b2, a1, a2} already normalized by a0. May be NULL.
 /// @param nSections Number of biquad sections. Pass 0 (or coeffs == NULL) to
-///                  disable the EQ. When the RT thread adopts the bypass, it
-///                  clears both banks' filter history, restores their limiter
-///                  gains to unity, and passes audio through untouched. When
-///                  it adopts fewer sections than before, it clears the filter
-///                  history of the unused ones in both banks.
+///                  disable the EQ, which then passes audio through untouched.
+///
+/// seiren_dsp_process_mono crossfades to the new EQ, which starts from cleared
+/// filter and limiter state. Publishing the coefficients already in use changes
+/// nothing there. seiren_dsp_process switches at once: a bypass clears its
+/// filter history and limiter, and an EQ with fewer sections than before clears
+/// the history of the unused ones.
 ///
 /// Thread-safety: safe to call concurrently with seiren_dsp_process() and
 /// seiren_dsp_process_mono() running on one RT thread, at any rate. Internally
@@ -77,13 +79,22 @@ void seiren_dsp_process(float *interleaved, int frames, int channels);
 /// signals (e.g. a low-latency monitor and a denoised broadcast) run the same
 /// EQ with separate history, each bank with its own limiter. RT-safe; same
 /// coefficients and limiter as seiren_dsp_process.
+///
+/// When a new EQ was published, the bank runs the old one on next to it for
+/// 10 ms and fades linearly from the old output, limiter included, to the new.
+/// "Off" takes part in this as an EQ that passes audio through. The banks fade
+/// independently. A bank in the middle of a fade finishes it, and its next call
+/// after that takes up the EQ published last. A bank that has played nothing
+/// since the last seiren_dsp_reset starts with the published EQ at once.
 void seiren_dsp_process_mono(float *mono, int frames, int stateIndex);
 
-/// Set the device sample rate, which times the EQ limiter's 120 ms release
-/// (48 kHz until called). Call between IO cycles, like seiren_dsp_reset.
+/// Set the device sample rate, which times the EQ limiter's 120 ms release and
+/// the 10 ms fade between EQs (48 kHz until called). Call between IO cycles,
+/// like seiren_dsp_reset.
 void seiren_dsp_set_sample_rate(double sampleRate);
 
-/// Zero all per-channel filter and limiter state. Call when the stream/format
+/// Zero all per-channel filter and limiter state and end a running fade between
+/// EQs, leaving the published one. Call when the stream/format
 /// changes (e.g. sample-rate change or device switch) so stale history doesn't
 /// ring. Cheap; safe to call from the main thread between IO cycles.
 void seiren_dsp_reset(void);

@@ -53,13 +53,15 @@ final class DSPConcurrencyTests: XCTestCase {
     }
 
     func testEQPublishWhileProcessing() {
-        // Two presets with no filter memory (b1 = b2 = a1 = a2 = 0), so every
-        // buffer comes out as the input times one preset's whole-cascade gain.
+        // Two presets with no filter memory (b1 = b2 = a1 = a2 = 0), so outside
+        // a fade the input comes out times one preset's whole-cascade gain.
         let unity: [Float] = [1, 0, 0, 0, 0]                        // 1 section, gain 1
         let quarter: [Float] = [0.5, 0, 0, 0, 0, 0.5, 0, 0, 0, 0]   // 2 sections, gain 0.25
         let input: Float = 0.5
         let expected: Set<Float> = [input * 1, input * 0.25]
-        let frames = 256
+        // A fade takes the first 480 frames of a buffer, so the rest is settled.
+        let fade = 480
+        let frames = fade + 256
         let mismatches = OSAllocatedUnfairLock(initialState: 0)
 
         let runs = runConcurrently(writer: {
@@ -70,9 +72,10 @@ final class DSPConcurrencyTests: XCTestCase {
         }, reader: {
             var buffer = [Float](repeating: input, count: frames)
             seiren_dsp_process_mono(&buffer, Int32(frames), 0)
-            // One call loads one coefficient block, so the whole buffer must
-            // match exactly one preset.
-            if !expected.contains(buffer[0]) || buffer.contains(where: { $0 != buffer[0] }) {
+            // One call loads one coefficient block, so once its fade is over the
+            // buffer must match exactly one preset.
+            let settled = buffer[fade...]
+            if !expected.contains(settled[fade]) || settled.contains(where: { $0 != settled[fade] }) {
                 mismatches.withLock { $0 += 1 }
             }
         })
@@ -80,11 +83,11 @@ final class DSPConcurrencyTests: XCTestCase {
         XCTAssertGreaterThan(runs, 0)
         XCTAssertEqual(mismatches.withLock { $0 }, 0, "buffers processed with a torn coefficient block")
 
-        // The last publish was `quarter`, and it must be in effect from the
-        // next buffer on, however many publishes it followed closely.
+        // The last publish was `quarter`. The next buffer must take it up,
+        // however many publishes it followed closely, and end its fade.
         var buffer = [Float](repeating: input, count: frames)
         seiren_dsp_process_mono(&buffer, Int32(frames), 0)
-        XCTAssertEqual(buffer, [Float](repeating: input * 0.25, count: frames),
+        XCTAssertEqual(Array(buffer[fade...]), [Float](repeating: input * 0.25, count: frames - fade),
                        "the last published preset is not in effect")
     }
 
