@@ -43,6 +43,15 @@ nonisolated(unsafe) var gMonitorOutBuffers: Int32 = 1
 // A fallback headset can contribute outputs, but must never play its mic back.
 nonisolated(unsafe) var gMonitorEnabled = true
 
+// The monitor level each callback ended its last buffer with, so the next one
+// can ramp from there: a jump between two buffers is a click. Negative until
+// the first buffer of a route, which starts at the current level. One each,
+// because both callbacks run while direct monitoring hands over to Seiren FX.
+// Owned by the audio thread while its callback runs; the main thread resets it
+// only before that callback's device starts.
+nonisolated(unsafe) private var gDirectLastLevel: Float = -1
+nonisolated(unsafe) private var gRouteLastLevel: Float = -1
+
 // Route diagnostics live in SeirenDSP's atomics, read on the main thread
 // through `MonitorEngine.routeDiagnostics`. The callback count also feeds the
 // stall check through `AudioHardware.routeCallbackCount`. While the direct
@@ -64,9 +73,17 @@ nonisolated(unsafe) let standbyIOProc: AudioDeviceIOProc = {
     (sample < 0 ? -sample : sample) <= 4 ? sample : 0
 }
 
+/// The gain for one frame of a buffer that moves in a straight line from the
+/// `last` level to `level`, which it reaches on the last of its `frames`.
+/// Exactly `level` when the two are equal. Safe on the audio thread.
+@inline(__always) private func rampedGain(from last: Float, to level: Float, frame: Int, of frames: Int) -> Float {
+    last + (level - last) * (Float(frame + 1) / Float(frames))
+}
+
 /// The RT callback: fan input channel 0 to every output channel, scaled by the
-/// monitor level; zero any trailing/extra output frames so we never emit stale
-/// buffer contents. RT-safe: no allocation, no locks, no runtime calls.
+/// monitor level, ramped when it changed; zero any trailing/extra output frames
+/// so we never emit stale buffer contents. RT-safe: no allocation, no locks, no
+/// runtime calls.
 nonisolated(unsafe) let monitorIOProc: AudioDeviceIOProc = {
     (_, _, inData, _, outData, _, _) -> OSStatus in
     let outBL = UnsafeMutableAudioBufferListPointer(outData)
@@ -85,6 +102,8 @@ nonisolated(unsafe) let monitorIOProc: AudioDeviceIOProc = {
     let s = srcRaw.assumingMemoryBound(to: Float.self)
     let srcFrames = Int(src.mDataByteSize) / (MemoryLayout<Float>.size * srcCh)
     let level = seiren_route_monitor_level()
+    let lastLevel = gDirectLastLevel < 0 ? level : gDirectLastLevel
+    gDirectLastLevel = level
 
     var peak: Float = 0
     var pf = 0
@@ -106,7 +125,8 @@ nonisolated(unsafe) let monitorIOProc: AudioDeviceIOProc = {
 
         var f = 0
         while f < frames {
-            let sample = finiteOrZero(s[f * srcCh]) * level   // mic = input channel 0
+            let gain = rampedGain(from: lastLevel, to: level, frame: f, of: srcFrames)
+            let sample = finiteOrZero(s[f * srcCh]) * gain   // mic = input channel 0
             var c = 0
             while c < dstCh { d[f * dstCh + c] = sample; c += 1 }
             f += 1
@@ -188,11 +208,13 @@ nonisolated(unsafe) let routeIOProc: AudioDeviceIOProc = {
     }
 
     // Broadcast branch (what apps record via SeirenFX): Studio denoise then EQ.
-    // The ~10 ms Studio latency lives here only. Independent EQ state bank 1.
+    // The ~30 ms Studio latency lives here only. Independent EQ state bank 1.
     seiren_dsp_studio_process(fxBuf, Int32(frames), seiren_route_studio_96k())  // no-op if Studio off
     seiren_dsp_process_mono(fxBuf, Int32(frames), 1)        // no-op if EQ off
 
     let level = seiren_route_monitor_level()
+    let lastLevel = gRouteLastLevel < 0 ? level : gRouteLastLevel
+    gRouteLastLevel = level
     var broadcastPeak: Float = 0
     for bi in 0..<outBL.count {
         let out = outBL[bi]
@@ -208,11 +230,11 @@ nonisolated(unsafe) let routeIOProc: AudioDeviceIOProc = {
             continue
         }
         let src = isMonitor ? monBuf : fxBuf
-        let gain: Float = isMonitor ? level : 1.0
         let n = min(frames, dstFrames)
 
         var ff = 0
         while ff < n {
+            let gain = isMonitor ? rampedGain(from: lastLevel, to: level, frame: ff, of: frames) : 1
             let s = src[ff] * gain
             if !isMonitor {
                 let magnitude = s < 0 ? -s : s
@@ -481,7 +503,7 @@ public final class MonitorEngine {
     /// does no processing.
     ///  - `.gate`   — zero-latency downward gate (no model, no added latency).
     ///  - `.studio` — RNNoise neural denoiser ("Studio Denoise" in the UI),
-    ///    ~10 ms latency; runs at 48 kHz natively or 96 kHz via 2:1 resampling.
+    ///    ~30 ms latency; runs at 48 kHz natively or 96 kHz via 2:1 resampling.
     public enum NoiseSuppression: String, Equatable, Sendable {
         case off, gate, studio
     }
@@ -1213,6 +1235,7 @@ public final class MonitorEngine {
         // attempt is safe while it runs. Both IOProcs write the diagnostics
         // counters until the direct one stops, which only blurs a report.
         resetDiagnostics()
+        gRouteLastLevel = -1   // `gDirectLastLevel` is still in use
         switch startFXRoute(source: route.sourceID, fx: fx, logsFailure: false) {
         case .started(let route):
             if let listener = sampleRateListener {
@@ -1814,11 +1837,13 @@ public final class MonitorEngine {
         seiren_route_reset_diagnostics()
     }
 
-    /// Allocate the mono EQ scratch once (process lifetime), big enough for any
-    /// realistic IO buffer. Never freed → the RT thread can read `gScratch`
-    /// without an allocation or a free race. Static + internal so tests can
-    /// drive the RT proc directly.
+    /// Forget the levels the last route ended at, and allocate the mono EQ
+    /// scratch once (process lifetime), big enough for any realistic IO buffer.
+    /// Never freed → the RT thread can read `gScratch` without an allocation or
+    /// a free race. Static + internal so tests can drive the RT proc directly.
     static func ensureScratch() {
+        gDirectLastLevel = -1
+        gRouteLastLevel = -1
         guard gScratch == nil else { return }
         let cap = 16384
         gScratch = UnsafeMutablePointer<Float>.allocate(capacity: cap)
