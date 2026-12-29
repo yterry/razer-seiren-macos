@@ -221,7 +221,7 @@
 "voice.studio.withMonitor" = "Studio: removes steady noise · your monitor stays low-latency";
 
 /* Menu line */
-"voice.studio.withoutMonitor" = "Studio: removes steady noise · adds ~10 ms to Seiren FX";
+"voice.studio.withoutMonitor" = "Studio: removes steady noise · adds ~30 ms to Seiren FX";
 
 /* Where the EQ is heard */
 "voice.caption.heardInMonitor" = "Heard in your monitor + apps recording “Seiren FX”";

@@ -260,7 +260,7 @@ enum Strings {
         NSLocalizedString("voice.studio.withMonitor", bundle: .main, value: "Studio: removes steady noise · your monitor stays low-latency", comment: "Menu line")
     }
     static var voiceStudioWithoutMonitor: String {
-        NSLocalizedString("voice.studio.withoutMonitor", bundle: .main, value: "Studio: removes steady noise · adds ~10 ms to Seiren FX", comment: "Menu line")
+        NSLocalizedString("voice.studio.withoutMonitor", bundle: .main, value: "Studio: removes steady noise · adds ~30 ms to Seiren FX", comment: "Menu line")
     }
     static var voiceCaptionHeardInMonitor: String {
         NSLocalizedString("voice.caption.heardInMonitor", bundle: .main, value: "Heard in your monitor + apps recording “Seiren FX”", comment: "Where the EQ is heard")
