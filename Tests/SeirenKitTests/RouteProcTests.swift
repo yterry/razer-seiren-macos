@@ -417,6 +417,201 @@ final class RouteProcTests: XCTestCase {
         XCTAssertEqual(samples(direct, 0, frames: 4), [2, -2, 2, -2], "headphones on the direct monitor")
     }
 
+    // MARK: Level changes
+
+    /// The largest step between two neighbouring headphone samples when the
+    /// level moves between two callbacks, divided by the largest step of the
+    /// same 200 Hz tone at the louder of the two levels. 1 is no click at all.
+    /// The worst of 16 positions of the tone at the moment of the move.
+    private func clickRatio(through proc: AudioDeviceIOProc, on engine: MonitorEngine,
+                            from: Float, to: Float, rate: Double) -> Float {
+        let frames = 128
+        let inputs = bufferList(count: 1, frames: frames, fill: 0)
+        let mic = inputs[0].mData!.assumingMemoryBound(to: Float.self)
+        let outputs = bufferList(count: 2, frames: frames, fill: 0)
+        var ts = AudioTimeStamp()
+        var worst: Float = 0
+        for position in 0..<16 {
+            MonitorEngine.ensureScratch()
+            engine.level = from
+            var tone: [Float] = [], heard: [Float] = []
+            for callback in 0..<4 {
+                if callback == 2 { engine.level = to }
+                for f in 0..<frames {
+                    let cycles = 200 * Double(tone.count) / rate + Double(position) / 16
+                    mic[f] = Float(pow(10, -12.0 / 20) * sin(2 * Double.pi * cycles))
+                    tone.append(mic[f])
+                }
+                XCTAssertEqual(proc(0, &ts, inputs.unsafePointer, &ts, outputs.unsafeMutablePointer, &ts, nil), noErr)
+                heard += samples(outputs, 0, frames: frames)
+            }
+            worst = max(worst, largestStep(heard) / (largestStep(tone) * max(from, to)))
+        }
+        return worst
+    }
+
+    private func largestStep(_ samples: [Float]) -> Float {
+        zip(samples, samples.dropFirst()).map { abs($1 - $0) }.max()!
+    }
+
+    private func assertLevelMovesMakeNoClick(through proc: AudioDeviceIOProc) {
+        let clock = FakeClock()
+        let engine = MonitorEngine(hardware: FakeAudioHardware(clock: clock), clock: clock)
+        defer { engine.shutdown() }
+        gMonitorOutBuffers = 1
+        for rate in [48000.0, 96000.0] {
+            for (from, to) in [(0.7, 0.75), (0.5, 1), (0.7, 0)] as [(Float, Float)] {
+                let ratio = clickRatio(through: proc, on: engine, from: from, to: to, rate: rate)
+                XCTAssertLessThanOrEqual(ratio, 1.2, "\(from) to \(to) at \(rate) Hz")
+            }
+        }
+    }
+
+    func testLevelMoveMakesNoClickOnTheSeirenFXRoute() {
+        assertLevelMovesMakeNoClick(through: routeIOProc)
+    }
+
+    func testLevelMoveMakesNoClickOnTheDirectMonitor() {
+        assertLevelMovesMakeNoClick(through: monitorIOProc)
+    }
+
+    /// An unchanged level is a plain multiplication, and a move to 0 is over
+    /// within one buffer: the buffer after the ramp holds only zeros.
+    func testSteadyLevelScalesExactlyAndAMoveToZeroEndsInSilence() {
+        let clock = FakeClock()
+        let engine = MonitorEngine(hardware: FakeAudioHardware(clock: clock), clock: clock)
+        defer { engine.shutdown() }
+        gMonitorOutBuffers = 1
+        let frames = 128
+        let inputs = bufferList(count: 1, frames: frames, fill: 0)
+        let mic = inputs[0].mData!.assumingMemoryBound(to: Float.self)
+        for f in 0..<frames { mic[f] = Float(0.35 * sin(Double(f) * 0.1 + 0.3)) }
+        let raw = samples(inputs, 0, frames: frames)
+        let outputs = bufferList(count: 2, frames: frames, fill: 0.9)
+        for (callback, name) in [(run, "Seiren FX route"), (runDirectMonitor, "direct monitor")] {
+            engine.level = 0.7
+            MonitorEngine.ensureScratch()
+            for _ in 0..<3 {
+                XCTAssertEqual(callback(inputs, outputs), noErr)
+                XCTAssertEqual(samples(outputs, 0, frames: frames), raw.map { $0 * 0.7 }, name)
+            }
+            engine.level = 0
+            XCTAssertEqual(callback(inputs, outputs), noErr)
+            XCTAssertEqual(callback(inputs, outputs), noErr)
+            XCTAssertEqual(samples(outputs, 0, frames: frames), [Float](repeating: 0, count: frames), name)
+        }
+    }
+
+    func testEveryMonitorChannelGetsTheSameGainWhileTheLevelMoves() {
+        let clock = FakeClock()
+        let engine = MonitorEngine(hardware: FakeAudioHardware(clock: clock), clock: clock)
+        defer { engine.shutdown() }
+        gMonitorOutBuffers = 2
+        let frames = 128
+        let inputs = bufferList(count: 1, frames: frames, fill: 0.5)
+        let outputs = bufferList(count: 2, frames: frames * 2, fill: 0)
+        for i in 0..<2 { outputs[i].mNumberChannels = 2 }
+        for (callback, name) in [(run, "Seiren FX route"), (runDirectMonitor, "direct monitor")] {
+            MonitorEngine.ensureScratch()
+            engine.level = 0.5
+            XCTAssertEqual(callback(inputs, outputs), noErr)
+            engine.level = 1
+            XCTAssertEqual(callback(inputs, outputs), noErr)
+            let first = samples(outputs, 0, frames: frames * 2)
+            XCTAssertEqual(samples(outputs, 1, frames: frames * 2), first, "\(name): both buffers")
+            let left = stride(from: 0, to: frames * 2, by: 2).map { first[$0] }
+            let right = stride(from: 1, to: frames * 2, by: 2).map { first[$0] }
+            XCTAssertEqual(left, right, "\(name): both channels")
+            XCTAssertLessThan(left[0], left[frames - 1], "\(name): this buffer holds the ramp")
+        }
+    }
+
+    func testLevelMoveLeavesSeirenFXUntouched() {
+        let clock = FakeClock()
+        let engine = MonitorEngine(hardware: FakeAudioHardware(clock: clock), clock: clock)
+        defer { engine.shutdown() }
+        gMonitorOutBuffers = 1
+        let frames = 128
+        let sections = EQCoefficients.sections(.broadcast, sampleRate: 48000)
+        sections.withUnsafeBufferPointer { seiren_dsp_publish($0.baseAddress, Int32(sections.count / 5)) }
+        let inputs = bufferList(count: 1, frames: frames, fill: 0)
+        let mic = inputs[0].mData!.assumingMemoryBound(to: Float.self)
+        let outputs = bufferList(count: 2, frames: frames, fill: 0)
+        func broadcast(levels: [Float]) -> [UInt32] {
+            seiren_dsp_reset()
+            MonitorEngine.ensureScratch()
+            var sent: [UInt32] = []
+            for (callback, level) in levels.enumerated() {
+                engine.level = level
+                for f in 0..<frames { mic[f] = Float(0.35 * sin(Double(callback * frames + f) * 0.1)) }
+                XCTAssertEqual(run(inputs: inputs, outputs: outputs), noErr)
+                sent += samples(outputs, 1, frames: frames).map(\.bitPattern)
+            }
+            return sent
+        }
+        let steady = broadcast(levels: [0.5, 0.5, 0.5, 0.5])
+        XCTAssertEqual(broadcast(levels: [0.5, 1, 0, 0.7]), steady)
+    }
+
+    private let seiren = FakeAudioHardware.Device(id: 10, uid: "seiren-uid", name: "Razer Seiren V3 Pro",
+                                                  inputStreams: 1, outputStreams: 1)
+    private let fx = FakeAudioHardware.Device(id: 20, uid: MonitorEngine.fxDeviceUID, name: "Seiren FX",
+                                              inputStreams: 1, outputStreams: 1)
+
+    /// The level can change while monitoring is off. The next start is at the
+    /// new level from its first sample, not on its way there from the old one.
+    func testFirstBufferAfterAStartIsAtTheCurrentLevel() {
+        let frames = 128
+        let inputs = bufferList(count: 1, frames: frames, fill: 0.5)
+        let outputs = bufferList(count: 2, frames: frames, fill: 0)
+        for (devices, callback, throughFX) in [([seiren, fx], run, true), ([seiren], runDirectMonitor, false)] {
+            let clock = FakeClock()
+            let engine = MonitorEngine(hardware: FakeAudioHardware(devices: devices, clock: clock), clock: clock)
+            defer { engine.shutdown() }
+            engine.level = 0.25
+            engine.setMode(.always)
+            XCTAssertEqual(engine.isRoutingThroughFX, throughFX)
+            XCTAssertEqual(callback(inputs, outputs), noErr)
+            XCTAssertEqual(samples(outputs, 0, frames: frames), [Float](repeating: 0.125, count: frames))
+
+            engine.setMode(.off)
+            engine.level = 0.75
+            engine.setMode(.always)
+            XCTAssertEqual(engine.state, .running)
+            XCTAssertEqual(callback(inputs, outputs), noErr)
+            XCTAssertEqual(samples(outputs, 0, frames: frames), [Float](repeating: 0.375, count: frames),
+                           "through Seiren FX: \(throughFX)")
+        }
+    }
+
+    /// A Seiren FX start is retried while direct monitoring runs. Seiren FX
+    /// starts at the current level, and the direct monitor, which plays on
+    /// until Seiren FX has taken over, still ramps from the level it was at.
+    func testSeirenFXRetryStartsAtTheCurrentLevelAndTheDirectMonitorKeepsItsRamp() {
+        let frames = 128
+        let inputs = bufferList(count: 1, frames: frames, fill: 0.5)
+        let outputs = bufferList(count: 2, frames: frames, fill: 0)
+        let clock = FakeClock()
+        let hardware = FakeAudioHardware(devices: [seiren, fx], clock: clock)
+        hardware.startResults = [kAudioHardwareUnspecifiedError]
+        let engine = MonitorEngine(hardware: hardware, clock: clock)
+        defer { engine.shutdown() }
+        engine.level = 0.25
+        engine.setMode(.always)
+        XCTAssertFalse(engine.isRoutingThroughFX)
+        // The HAL can call an IOProc whose start then reports a failure.
+        XCTAssertEqual(run(inputs: inputs, outputs: outputs), noErr)
+        XCTAssertEqual(runDirectMonitor(inputs: inputs, outputs: outputs), noErr)
+
+        engine.level = 0.75
+        clock.advance(by: 5)
+        XCTAssertTrue(engine.isRoutingThroughFX)
+        XCTAssertEqual(run(inputs: inputs, outputs: outputs), noErr)
+        XCTAssertEqual(samples(outputs, 0, frames: frames), [Float](repeating: 0.375, count: frames))
+        XCTAssertEqual(runDirectMonitor(inputs: inputs, outputs: outputs), noErr)
+        XCTAssertLessThan(samples(outputs, 0, frames: frames)[0], 0.13)
+    }
+
     func testStandbyZeroesEveryOutputBufferWithoutReadingInput() {
         let inputs = bufferList(count: 1, frames: 16, fill: 0.75)
         let outputs = bufferList(count: 3, frames: 32, fill: 0.5)
