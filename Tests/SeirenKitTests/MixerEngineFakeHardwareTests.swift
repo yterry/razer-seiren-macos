@@ -728,6 +728,155 @@ final class MixerEngineFakeHardwareTests: XCTestCase {
         assertShutdownLeavesNothing(mixer, hardware)
     }
 
+    // MARK: A channel's process that quits
+
+    private let spotifyHelper = Process(id: 301, pid: 1301, bundleID: "com.spotify.client")
+
+    /// Removes the process and waits past the 0.3 s refresh.
+    private func quit(_ process: Process, on hardware: FakeMixerHardware) {
+        hardware.processes.removeAll { $0.id == process.id }
+        hardware.fireProcessListChanged()
+        clock.advance(by: 0.35)
+    }
+
+    /// Lists the process and waits past the 0.3 s refresh.
+    private func open(_ process: Process, on hardware: FakeMixerHardware) {
+        hardware.processes.append(process)
+        hardware.fireProcessListChanged()
+        clock.advance(by: 0.35)
+    }
+
+    /// The route was rebuilt once since `mark`, and the next 30 s leave it alone.
+    private func assertRebuiltOnce(_ mixer: MixerEngine, _ hardware: FakeMixerHardware, since mark: Int,
+                                   file: StaticString = #filePath, line: UInt = #line) {
+        XCTAssertEqual(aggregatesDestroyed(hardware, since: mark), 1, file: file, line: line)
+        XCTAssertEqual(aggregatesCreated(hardware, since: mark), 1, file: file, line: line)
+        XCTAssertEqual(startAttempts(hardware, since: mark), 1, file: file, line: line)
+        let rebuilt = hardware.calls.count
+        clock.advance(by: 30)
+        XCTAssertEqual(Array(hardware.calls[rebuilt...]), [], "calls after the rebuild", file: file, line: line)
+        XCTAssertEqual(mixer.state, .running, file: file, line: line)
+    }
+
+    func testQuittingAChannelsOnlyProcessKeepsTheRoute() {
+        let (hardware, mixer) = makeIdleMixer()
+        startRecording(obs, on: hardware)
+        let mark = hardware.calls.count
+
+        quit(spotify, on: hardware)
+        clock.advance(by: 30)
+
+        XCTAssertEqual(Array(hardware.calls[mark...]), [])
+        XCTAssertEqual(mixer.state, .running)
+        assertShutdownLeavesNothing(mixer, hardware)
+    }
+
+    func testQuittingOneOfAChannelsTwoProcessesKeepsTheRoute() {
+        let (hardware, mixer) = makeIdleMixer()
+        hardware.processes.append(spotifyHelper)
+        startRecording(obs, on: hardware)
+        XCTAssertEqual(hardware.taps.last, MixerTap(processes: .only([spotify.id, spotifyHelper.id]),
+                                                    name: "Seiren Mixer: Spotify"))
+        let mark = hardware.calls.count
+
+        quit(spotifyHelper, on: hardware)
+        clock.advance(by: 30)
+
+        XCTAssertEqual(Array(hardware.calls[mark...]), [])
+        XCTAssertEqual(mixer.state, .running)
+        assertShutdownLeavesNothing(mixer, hardware)
+    }
+
+    func testOpeningAnAppThatQuitRebuildsOnceWithItsNewProcess() {
+        let (hardware, mixer) = makeIdleMixer()
+        startRecording(obs, on: hardware)
+        quit(spotify, on: hardware)
+        clock.advance(by: 30)
+        let mark = hardware.calls.count
+
+        open(Process(id: 310, pid: 1310, bundleID: "com.spotify.client"), on: hardware)
+
+        assertRebuiltOnce(mixer, hardware, since: mark)
+        XCTAssertEqual(hardware.taps, [
+            MixerTap(processes: .allExcept([ownProcess.id, obs.id, 310]), name: "Seiren Mixer: Desktop audio"),
+            MixerTap(processes: .only([310]), name: "Seiren Mixer: Spotify"),
+        ])
+        assertShutdownLeavesNothing(mixer, hardware)
+    }
+
+    func testObjectIDThatQuitAndReturnsForAnAppWithoutAChannelIsHeardInDesktopAudio() {
+        let (hardware, mixer) = makeIdleMixer()
+        startRecording(obs, on: hardware)
+        quit(spotify, on: hardware)
+        clock.advance(by: 30)
+        let mark = hardware.calls.count
+
+        open(Process(id: spotify.id, pid: 1500, bundleID: "com.example.game"), on: hardware)
+
+        assertRebuiltOnce(mixer, hardware, since: mark)
+        XCTAssertEqual(hardware.taps, [
+            MixerTap(processes: .allExcept([ownProcess.id, obs.id]), name: "Seiren Mixer: Desktop audio"),
+        ])
+        assertShutdownLeavesNothing(mixer, hardware)
+    }
+
+    func testObjectIDThatQuitAndReturnsForTheSameAppRebuildsOnce() {
+        let (hardware, mixer) = makeIdleMixer()
+        startRecording(obs, on: hardware)
+        quit(spotify, on: hardware)
+        clock.advance(by: 30)
+        let mark = hardware.calls.count
+
+        open(Process(id: spotify.id, pid: 1310, bundleID: "com.spotify.client"), on: hardware)
+
+        assertRebuiltOnce(mixer, hardware, since: mark)
+        XCTAssertEqual(hardware.taps, [
+            MixerTap(processes: .allExcept([ownProcess.id, obs.id, spotify.id]), name: "Seiren Mixer: Desktop audio"),
+            MixerTap(processes: .only([spotify.id]), name: "Seiren Mixer: Spotify"),
+        ])
+        assertShutdownLeavesNothing(mixer, hardware)
+    }
+
+    func testAChannelsProcessThatStartsRecordingStreamMixIsLeftOutOfTheMix() {
+        let (hardware, mixer) = makeIdleMixer()
+        hardware.processes.append(spotifyHelper)
+        startRecording(obs, on: hardware)
+        let mark = hardware.calls.count
+
+        startRecording(spotifyHelper, on: hardware)
+
+        assertRebuiltOnce(mixer, hardware, since: mark)
+        XCTAssertEqual(hardware.taps, [
+            MixerTap(processes: .allExcept([ownProcess.id, obs.id, spotify.id, spotifyHelper.id]),
+                     name: "Seiren Mixer: Desktop audio"),
+            MixerTap(processes: .only([spotify.id]), name: "Seiren Mixer: Spotify"),
+        ])
+        assertShutdownLeavesNothing(mixer, hardware)
+    }
+
+    func testARouteThatStallsAfterAQuitWaitsFiveSecondsBeforeItStartsAgain() throws {
+        let (hardware, mixer) = makeIdleMixer()
+        startRecording(obs, on: hardware)
+        let mark = hardware.calls.count
+        quit(spotify, on: hardware)
+        clock.advance(by: 9)
+        XCTAssertEqual(Array(hardware.calls[mark...]), [])
+
+        hardware.callbacksFrozen = true
+        for _ in 0..<20 where mixer.routeStalls == 0 { clock.advance(by: 0.5) }
+        XCTAssertEqual(mixer.routeStalls, 1)
+        XCTAssertEqual(mixer.state, .failed(kAudioHardwareNotRunningError))
+        XCTAssertEqual(startAttempts(hardware, since: mark), 0, "no start at the stall")
+        let stalled = clock.uptime
+        hardware.callbacksFrozen = false
+
+        let restarted = try XCTUnwrap(attemptTimes(1, on: hardware).first)
+        XCTAssertGreaterThanOrEqual(restarted - stalled, 5)
+        XCTAssertLessThan(restarted - stalled, 5 + 1.5 + 0.5)
+        assertRebuiltOnce(mixer, hardware, since: mark)
+        assertShutdownLeavesNothing(mixer, hardware)
+    }
+
     // MARK: A route the HAL stops calling
 
     func testMixerIsCalledAndKeptRunningWhileNoAppPlaysAudio() {

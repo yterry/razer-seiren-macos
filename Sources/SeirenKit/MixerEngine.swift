@@ -250,6 +250,9 @@ public final class MixerEngine {
     /// AudioDeviceStart succeeded, so teardown stops a running mixer.
     private var isStarted = false
     private var tapIDs: [AudioObjectID] = []
+    /// Processes that quit and that the running route's taps still name. The
+    /// HAL can give their object IDs to new processes, which needs new taps.
+    private var quitProcesses: Set<AudioObjectID> = []
     /// Process object -> the PID it had and the app that owns it. The HAL can
     /// give a new process the object ID of one that quit.
     private var owners: [AudioObjectID: (pid: pid_t?, app: String?)] = [:]
@@ -426,7 +429,18 @@ public final class MixerEngine {
             apps: appProcesses, recorders: recorderObjects, ownProcess: ownProcess)
         // A coreaudiod restart can hand out the same IDs, so "running with the
         // same inputs" only counts while our aggregate still exists.
-        if current == snapshot, state == .running, let aggregate, hardware.isAlive(aggregate) { return }
+        if state == .running, let aggregate, hardware.isAlive(aggregate), let running = snapshot,
+           quitProcesses.isDisjoint(with: objects) {
+            // A process that quit makes no sound, so the route is still right
+            // without it. Any other difference needs new taps.
+            var expected = running
+            expected.apps = running.apps.map { $0.intersection(objects) }
+            if current == expected {
+                for processes in running.apps { quitProcesses.formUnion(processes.subtracting(objects)) }
+                snapshot = current
+                return
+            }
+        }
         // Creating/destroying our aggregate and taps also fires listeners. Keep
         // the failure across idle/teardown so every entry point obeys backoff.
         let previous = startFailure
@@ -596,6 +610,7 @@ public final class MixerEngine {
         aggregate = nil
         for tap in tapIDs { hardware.destroyProcessTap(tap) }
         tapIDs = []
+        quitProcesses = []
         if let dsp {
             lastDiagnostics = diagnostics
             seiren_mixer_destroy(dsp)

@@ -431,7 +431,7 @@ The mixer runs only while another process records Seiren Stream Mix.
 - IOProc input buffers come in sub-device order, then taps in tap-list order.
 - A global tap captures this process's own writes to Seiren FX, so self-exclusion is mandatory.
 - A mixdown tap with an empty process list is valid and silent.
-- Setting `kAudioTapPropertyDescription` on an existing tap fails with `'!hog'` in every state, so a changed process set means rebuilding the taps and the aggregate.
+- Setting `kAudioTapPropertyDescription` on an existing tap fails with `'!hog'` in every state, so a new process means rebuilding the taps and the aggregate; one that quit does not.
   `CATapDescription.bundleIDs` would avoid that but needs macOS 26.
 - A denied system-audio permission produces silent taps, not an error.
 
