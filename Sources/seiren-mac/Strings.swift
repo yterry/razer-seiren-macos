@@ -480,6 +480,12 @@ enum Strings {
     static var driverUpdateAvailable: String {
         NSLocalizedString("driver.updateAvailable", bundle: .main, value: "A newer Seiren FX comes with this app", comment: "Menu line")
     }
+    static var driverOffer: String {
+        NSLocalizedString("driver.offer", bundle: .main, value: "Equalizer and noise reduction need Seiren FX", comment: "Menu line above the item that installs Seiren FX")
+    }
+    static var driverOfferDismiss: String {
+        NSLocalizedString("driver.offer.dismiss", bundle: .main, value: "Dismiss", comment: "Menu item that hides the offer to install Seiren FX for good")
+    }
     static var driverVerbInstall: String {
         NSLocalizedString("driver.verb.install", bundle: .main, value: "Install", comment: "Driver action, used in the menu item, dialog title and button")
     }

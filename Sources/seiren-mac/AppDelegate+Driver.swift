@@ -2,25 +2,38 @@ import AppKit
 import SeirenKit
 
 extension AppDelegate {
+    /// The top-level rows about Seiren FX, with at most one item that changes
+    /// the driver, so a user who never opens Voice still learns about it.
+    func driverItems() -> [NSMenuItem] {
+        if engine.state == .needsFX { return needsFXItems() }
+        guard hostFacts().isDriverBundled, let action = offeredDriverAction else { return [] }
+        if action == .install { return driverOfferItems() }
+        return [disabledItem(action == .reinstall ? Strings.driverNeedsReinstall : Strings.driverUpdateAvailable),
+                driverMenuItem(action)]
+    }
+
     /// Top-level helper for `.needsFX`: the attached mic has no headphone jack
     /// and Seiren FX isn't installed, so nothing can run yet. Says why in one
     /// line and puts the install action where the user is already looking.
-    func addNeedsFXItems(to menu: NSMenu) {
-        menu.addItem(disabledItem(Strings.driverNoHeadphoneJack))
-        if hostFacts().isDriverBundled {
-            menu.addItem(driverMenuItem(offeredDriverAction ?? .install))
-        } else {
-            menu.addItem(disabledItem(Strings.driverInstallFirst))
-        }
+    private func needsFXItems() -> [NSMenuItem] {
+        [disabledItem(Strings.driverNoHeadphoneJack),
+         hostFacts().isDriverBundled ? driverMenuItem(offeredDriverAction ?? .install)
+                                     : disabledItem(Strings.driverInstallFirst)]
     }
 
-    /// Top-level notice when the bundled Seiren FX should replace the installed
-    /// one, so a user who never opens Voice still learns about it.
-    func addDriverUpdateItems(to menu: NSMenu) {
-        guard hostFacts().isDriverBundled, let action = offeredDriverAction, action != .install else { return }
-        menu.addItem(disabledItem(action == .reinstall
-            ? Strings.driverNeedsReinstall : Strings.driverUpdateAvailable))
-        menu.addItem(driverMenuItem(action))
+    /// A Seiren with a headphone jack is monitored without Seiren FX, so this
+    /// says what is missing until the user dismisses it.
+    private func driverOfferItems() -> [NSMenuItem] {
+        guard engine.seirenHasHeadphoneOutput, !settings.driverOfferDismissed else { return [] }
+        let dismiss = NSMenuItem(title: Strings.driverOfferDismiss, action: #selector(dismissDriverOffer),
+                                 keyEquivalent: "")
+        dismiss.target = self
+        return [disabledItem(Strings.driverOffer), driverMenuItem(.install), dismiss]
+    }
+
+    @objc private func dismissDriverOffer() {
+        settings.driverOfferDismissed = true
+        rebuildMenu()
     }
 
     /// The driver change the menu offers for the current state, if any.
@@ -141,6 +154,8 @@ extension AppDelegate {
         case .failed(let why):
             presentError(Strings.driverUninstallFailed(why))
         case .ok:
+            // Whoever removes Seiren FX here knows it and chose to be without it.
+            settings.driverOfferDismissed = true
             // Nothing to wait for once the device is gone; give coreaudiod
             // time to come back before re-acquiring.
             let resume = pauseAudioForRestart()

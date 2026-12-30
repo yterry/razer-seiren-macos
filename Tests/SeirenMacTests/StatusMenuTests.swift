@@ -116,10 +116,11 @@ final class StatusMenuTests: XCTestCase {
                                                      name: "Seiren Stream Mix", inputStreams: 1, outputStreams: 1)
 
     /// `preferences` are in the suite before the app's `Settings` reads it.
+    /// `savedSettings` is another app's suite, for a relaunch with what that app saved.
     /// The mixer has its own hardware; without `mixerDevices` it has only Seiren Stream Mix.
     private func makeApp(devices: [Device], mixerDevices: [FakeMixerHardware.Device]? = nil,
                          hostFacts: HostFacts = .fixed(installed: "3.0.0"),
-                         preferences: [String: Any] = [:],
+                         preferences: [String: Any] = [:], savedSettings: UserDefaults? = nil,
                          microphoneAccess: MonitorEngine.MicrophoneAccess = .granted,
                          configure: (FakeAudioHardware) -> Void = { _ in },
                          makeUpdateChecker: (Settings) -> UpdateChecker? = { _ in nil }) throws -> Rig {
@@ -127,7 +128,7 @@ final class StatusMenuTests: XCTestCase {
             .appendingPathComponent("SeirenMacTests.StatusMenuTests.\(UUID().uuidString)")
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
         let suiteName = directory.appendingPathComponent("defaults").path
-        let defaults = try XCTUnwrap(UserDefaults(suiteName: suiteName))
+        let defaults = try savedSettings ?? XCTUnwrap(UserDefaults(suiteName: suiteName))
         for (key, value) in preferences { defaults.set(value, forKey: key) }
         let clock = FakeClock()
         let audio = FakeAudioHardware(devices: devices, clock: clock)
@@ -389,6 +390,122 @@ final class StatusMenuTests: XCTestCase {
         let notice = try index(of: "This mic has no headphone jack - it works through Seiren FX", in: items)
         XCTAssertEqual(items[notice + 1].title, "Install Seiren FX first (scripts/install-driver.sh)")
         XCTAssertFalse(items[notice + 1].isEnabled)
+    }
+
+    // MARK: Seiren FX offer
+
+    private let offerRows = ["Equalizer and noise reduction need Seiren FX", "Install Seiren FX…", "Dismiss"]
+
+    /// The rows of the offer that the top level shows, and any other install item there.
+    private func shownOfferRows(_ app: AppDelegate) -> [String] {
+        app.statusMenu.items.filter { !$0.isHidden && offerRows.contains($0.title) }.map(\.title)
+    }
+
+    private func dismissOffer(_ app: AppDelegate) throws {
+        let item = try XCTUnwrap(app.statusMenu.items.first { $0.title == "Dismiss" })
+        XCTAssertTrue(item.isEnabled)
+        try XCTUnwrap(item.target as? NSObject).perform(try XCTUnwrap(item.action), with: item)
+    }
+
+    func testASeirenWithAHeadphoneJackIsOfferedSeirenFXAtTheTopLevelInEveryMode() throws {
+        for mode in [MonitorEngine.Mode.off, .auto, .always] {
+            let app = try makeApp(devices: [seiren], mixerDevices: [], hostFacts: .fixed(bundled: "3.0.0")).app
+            app.applyMode(mode)
+
+            let items = menuItems(app)
+
+            try assertTopLevel(items, shows: offerRows[0], followedBy: "Install Seiren FX…", running: .install)
+            XCTAssertEqual(shownOfferRows(app), offerRows, "\(mode)")
+            XCTAssertTrue(try submenuTitles("Voice", in: items).contains("Install Seiren FX…"), "\(mode)")
+        }
+    }
+
+    func testSeirenFXIsNotOfferedAtTheTopLevelUnlessEveryConditionHolds() throws {
+        let cases: [(String, [Device], HostFacts)] = [
+            ("no headphone jack", [mini], .fixed(bundled: "3.0.0")),
+            ("no Seiren", [], .fixed(bundled: "3.0.0")),
+            ("another microphone only", [Device(id: 12, uid: "usb-uid", name: "USB Microphone", inputStreams: 1)],
+             .fixed(bundled: "3.0.0")),
+            ("no bundled driver", [seiren], .fixed()),
+            ("a loaded driver", [seiren, fx, fxFeeder], .fixed(bundled: "3.0.0", installed: "3.0.0")),
+            ("a driver to update", [seiren, fx, fxFeeder], .fixed(bundled: "3.0.1", installed: "3.0.0")),
+            ("a driver to reinstall", [seiren, fxWithoutFeeder], .fixed(bundled: "3.0.1", installed: "2.0.0")),
+        ]
+        for (condition, devices, hostFacts) in cases {
+            let app = try makeApp(devices: devices, mixerDevices: [], hostFacts: hostFacts).app
+            app.populateStatusMenu()
+            XCTAssertEqual(shownOfferRows(app), [], condition)
+        }
+    }
+
+    func testAJacklessSeirenKeepsItsOwnRowsWithOneInstallItem() throws {
+        let app = try makeApp(devices: [mini], mixerDevices: [], hostFacts: .fixed(bundled: "3.0.0")).app
+        app.applyMode(.always)
+
+        app.populateStatusMenu()
+
+        XCTAssertEqual(shownOfferRows(app), ["Install Seiren FX…"])
+    }
+
+    func testDismissingTheSeirenFXOfferHidesItAtOnceAndAfterARelaunch() throws {
+        let rig = try makeApp(devices: [seiren], mixerDevices: [], hostFacts: .fixed(bundled: "3.0.0"))
+        rig.app.populateStatusMenu()
+        XCTAssertEqual(shownOfferRows(rig.app), offerRows)
+
+        try dismissOffer(rig.app)
+
+        XCTAssertEqual(shownOfferRows(rig.app), [])
+        let relaunched = try makeApp(devices: [seiren], mixerDevices: [], hostFacts: .fixed(bundled: "3.0.0"),
+                                     savedSettings: rig.defaults).app
+        let items = menuItems(relaunched)
+        XCTAssertEqual(shownOfferRows(relaunched), [])
+        XCTAssertTrue(try submenuTitles("Voice", in: items).contains("Install Seiren FX…"))
+    }
+
+    func testTheOpenMenuFollowsTheMicrophoneAndTheDriver() throws {
+        let rig = try makeApp(devices: [], mixerDevices: [], hostFacts: .fixed(bundled: "3.0.0"))
+        let menu = rig.app.statusMenu
+        rig.app.applyMode(.always)
+        rig.app.menuNeedsUpdate(menu)
+        rig.app.menuWillOpen(menu)
+        defer { rig.app.menuDidClose(menu) }
+        let withoutOffer = menu.items
+        func attach(_ devices: [Device]) {
+            rig.audio.devices = devices
+            rig.audio.fireDevicesChanged()
+            rig.app.rebuildMenu()
+        }
+
+        attach([seiren])
+        XCTAssertEqual(shownOfferRows(rig.app), offerRows)
+        XCTAssertEqual(menu.items.prefix(5).suffix(3).map(\.title), offerRows, "directly below the status rows")
+
+        attach([])
+        XCTAssertEqual(menu.items, withoutOffer)
+
+        attach([seiren])
+        attach([mini])
+        XCTAssertEqual(shownOfferRows(rig.app), ["Install Seiren FX…"])
+        XCTAssertEqual(menu.items[2].title, "This mic has no headphone jack - it works through Seiren FX")
+
+        attach([seiren])
+        XCTAssertEqual(shownOfferRows(rig.app), offerRows)
+        XCTAssertFalse(menu.items.contains { $0.title.hasPrefix("This mic has no headphone jack") })
+
+        attach([seiren, fx, fxFeeder])
+        XCTAssertEqual(menu.items, withoutOffer)
+    }
+
+    /// AppKit gives a menu item its title as its accessibility label unless the item sets another.
+    func testVoiceOverReadsTheSeirenFXOfferByItsTitlesInOrder() throws {
+        let app = try makeApp(devices: [seiren], mixerDevices: [], hostFacts: .fixed(bundled: "3.0.0")).app
+
+        let items = menuItems(app)
+
+        let first = try index(of: offerRows[0], in: items)
+        let rows = items[first..<(first + 3)]
+        XCTAssertEqual(rows.map { $0.accessibilityLabel() }, offerRows)
+        XCTAssertTrue(rows.allSatisfy { $0.view == nil && !$0.isHidden })
     }
 
     func testACurrentDriverShowsNoUpdateOrReinstallRow() throws {

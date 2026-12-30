@@ -367,6 +367,13 @@ public final class MonitorEngine {
         didSet { if deviceHasHeadphoneOutput != oldValue { notify() } }
     }
 
+    /// Whether the microphone in use, or the one that would be used in Off, is
+    /// a Seiren with a headphone jack. False with no source, unlike
+    /// `deviceHasHeadphoneOutput`.
+    public var seirenHasHeadphoneOutput: Bool {
+        selectedSource.map { $0.isSeiren && $0.device.hasOutput } ?? false
+    }
+
     /// Live counters from the RT proc since the route last started, for
     /// `seiren-probe route` and bug reports: proves the IOProc is cycling,
     /// shows the buffer layout the aggregate handed us, and whether the mic is
