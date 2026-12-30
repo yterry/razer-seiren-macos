@@ -592,6 +592,26 @@ final class StatusMenuTests: XCTestCase {
         XCTAssertEqual(wrongMicrophoneLines(app), [], "without Seiren FX")
     }
 
+    func testNoAppIsSentToSeirenFXWhileSeirenFXCannotCarrySound() throws {
+        let code = kAudioHardwareUnspecifiedError
+        for mode in [MonitorEngine.Mode.always, .auto] {
+            // In Auto the standby starts first.
+            let standby = mode == .auto ? [noErr] : []
+            let fxFailed = try makeApp(devices: [seiren, fx, fxFeeder]) { $0.startResults = standby + [code] }
+            let denied = try makeApp(devices: [seiren, fx, fxFeeder], microphoneAccess: .denied)
+            let failed = try makeApp(devices: [seiren, fx, fxFeeder]) { $0.startResults = standby + [code, code] }
+            for (label, rig) in [("Seiren FX start failed", fxFailed), ("access denied", denied),
+                                 ("start failed", failed)] {
+                rig.app.engine.setEQEnabled(true)
+                record([(appPath("Zoom"), [seiren.id])], on: rig.audio)
+                rig.app.applyMode(mode)
+                XCTAssertTrue(rig.app.engine.fxRouteFailure != nil || rig.app.engine.state != .running,
+                              "\(mode), \(label): \(rig.app.engine.state)")
+                XCTAssertEqual(wrongMicrophoneLines(rig.app), [], "\(mode), \(label): Seiren FX gives silence")
+            }
+        }
+    }
+
     func testAnAppThatRecordsSeirenFXIsNamedOnlyWhileTheModeIsOff() throws {
         let rig = try makeApp(devices: [seiren, fx, fxFeeder])
         record([(appPath("Zoom"), [fx.id])], on: rig.audio)

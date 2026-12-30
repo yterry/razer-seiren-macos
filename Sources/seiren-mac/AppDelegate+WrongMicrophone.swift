@@ -18,7 +18,13 @@ extension AppDelegate {
         let apps = Self.recordingApps(engine.recorders)
         // The engine is also held off during a driver change, so ask for the user's choice.
         // In Auto, an app that moves to Seiren FX starts it.
-        let fxCarriesSound = settings.mode != .off && engine.fxAvailable
+        // A failed start or denied microphone access leaves Seiren FX silent.
+        let startBlocked: Bool
+        switch engine.state {
+        case .permissionDenied, .failed: startBlocked = true
+        default: startBlocked = engine.fxRouteFailure != nil
+        }
+        let fxCarriesSound = settings.mode != .off && engine.fxAvailable && !startBlocked
         let hasVoiceSettings = engine.eqEnabled || engine.noiseSuppression != .off
         let direct = hasVoiceSettings && fxCarriesSound ? apps.filter { $0.recordsSeiren && !$0.recordsFX } : []
         let silent = settings.mode == .off ? apps.filter(\.recordsFX) : []
