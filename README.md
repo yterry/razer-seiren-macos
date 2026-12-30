@@ -252,6 +252,8 @@ To remove it, see [Uninstall](#uninstall).
 Then, in the app you record or stream with, **select “Seiren FX” as the microphone**.
 The app bridges the Seiren and Seiren FX under one clock (a private aggregate device), so there's no drift.
 Without the driver installed, the Voice menu says so and the app still does plain headphone monitoring as before.
+With a Seiren that has a headphone jack attached, the top of the 🎙 menu also says **Equalizer and noise reduction need Seiren FX** and offers **Install Seiren FX…**.
+**Dismiss** hides that offer for good, and so does uninstalling Seiren FX from the menu; **Voice ▸ Install Seiren FX…** stays available.
 
 ### Noise suppression
 
