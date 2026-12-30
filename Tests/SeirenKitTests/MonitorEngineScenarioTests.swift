@@ -1480,9 +1480,9 @@ final class MonitorEngineScenarioTests: XCTestCase {
     }
 
     func testThisProcessAndItsParentAreNotOtherRecorders() {
-        XCTAssertTrue(AudioDevices.isSelfOrAncestor(getpid()))
-        XCTAssertTrue(AudioDevices.isSelfOrAncestor(getppid()))
-        XCTAssertFalse(AudioDevices.isSelfOrAncestor(1))
+        let processes = [(getpid(), nil), (getppid(), nil), (1, "com.apple.controlcenter"), (1, "us.zoom.xos")]
+            .map { AudioDevices.RecordingProcess(pid: $0, bundleID: $1, objectID: 0, inputDeviceIDs: []) }
+        XCTAssertEqual(AudioDevices.otherRecorders(processes).map(\.bundleID), ["us.zoom.xos"])
     }
 
     func testRecorderOnStreamMixAloneStartsAutoOnlyWhenStreamMixIsATrigger() throws {

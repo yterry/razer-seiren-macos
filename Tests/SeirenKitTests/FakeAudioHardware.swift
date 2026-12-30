@@ -222,7 +222,9 @@ final class FakeAudioHardware: AudioHardware {
                             loggingAny logged: Set<AudioObjectID>) -> [AudioDevices.RecordingProcess]? {
         recorderQueries += 1
         guard recordingProcessesSupported else { return nil }
-        return recorders.filter { !devices.isDisjoint(with: $0.inputDeviceIDs) }
+        let own = ownInputs.map { [AudioDevices.RecordingProcess(pid: getpid(), bundleID: nil, objectID: 1,
+                                                                 inputDeviceIDs: $0)] } ?? []
+        return (AudioDevices.otherRecorders(own) + recorders).filter { !devices.isDisjoint(with: $0.inputDeviceIDs) }
     }
 
     func executablePath(_ pid: pid_t) -> String? { executablePaths[pid] }

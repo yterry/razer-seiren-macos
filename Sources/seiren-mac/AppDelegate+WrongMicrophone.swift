@@ -12,12 +12,15 @@ extension AppDelegate {
     }
 
     /// The lines that are true now: the Seiren recorded past the voice
-    /// settings, and Seiren FX recorded while nothing is sent to it.
+    /// settings while Seiren FX would carry them, and Seiren FX recorded while
+    /// nothing is sent to it.
     func wrongMicrophoneLines() -> [String] {
         let apps = Self.recordingApps(engine.recorders)
-        let hasVoiceSettings = engine.eqEnabled || engine.noiseSuppression != .off
-        let direct = hasVoiceSettings && engine.fxAvailable ? apps.filter { $0.recordsSeiren && !$0.recordsFX } : []
         // The engine is also held off during a driver change, so ask for the user's choice.
+        // In Auto, an app that moves to Seiren FX starts it.
+        let fxCarriesSound = settings.mode != .off && engine.fxAvailable
+        let hasVoiceSettings = engine.eqEnabled || engine.noiseSuppression != .off
+        let direct = hasVoiceSettings && fxCarriesSound ? apps.filter { $0.recordsSeiren && !$0.recordsFX } : []
         let silent = settings.mode == .off ? apps.filter(\.recordsFX) : []
         return [(direct, Strings.recordsSeirenDirectly), (silent, Strings.recordsFXWhileOff)].compactMap { apps, line in
             apps.first.map { line($0.name ?? Strings.unnamedApp, apps.count - 1) }

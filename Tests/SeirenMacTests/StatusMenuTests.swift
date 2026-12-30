@@ -570,9 +570,9 @@ final class StatusMenuTests: XCTestCase {
         XCTAssertEqual(wrongMicrophoneLines(app), [], "the equalizer and the suppression are off")
 
         app.engine.setEQEnabled(true)
-        for mode in [MonitorEngine.Mode.off, .always, .auto] {
+        for (mode, lines) in [(MonitorEngine.Mode.off, []), (.always, [zoomOnSeiren]), (.auto, [zoomOnSeiren])] {
             app.applyMode(mode)
-            XCTAssertEqual(wrongMicrophoneLines(app), [zoomOnSeiren], "\(mode)")
+            XCTAssertEqual(wrongMicrophoneLines(app), lines, "\(mode): Seiren FX is silent while the mode is Off")
         }
         XCTAssertEqual(app.statusMenu.items[2].title, zoomOnSeiren, "below the status line and the level bar")
         XCTAssertFalse(app.statusMenu.items[2].isEnabled)
@@ -609,16 +609,18 @@ final class StatusMenuTests: XCTestCase {
 
         for order in [[0, 1, 2], [2, 1, 0], [1, 2, 0]] {
             let apps = order.map { names[$0] }
+            let two = apps.filter { $0 != "Discord" }
+            rig.app.applyMode(.auto)
             record(apps.map { (appPath($0), [seiren.id]) }, on: rig.audio)
             XCTAssertEqual(wrongMicrophoneLines(rig.app),
                            ["Discord and 2 others record the Seiren directly, without your voice settings"])
-            record(apps.map { (appPath($0), [fx.id]) }, on: rig.audio)
-            XCTAssertEqual(wrongMicrophoneLines(rig.app),
-                           ["Discord and 2 others record Seiren FX, which is silent while the mode is Off"])
-            let two = apps.filter { $0 != "Discord" }
             record(two.map { (appPath($0), [seiren.id]) }, on: rig.audio)
             XCTAssertEqual(wrongMicrophoneLines(rig.app),
                            ["OBS and 1 other record the Seiren directly, without your voice settings"])
+            rig.app.applyMode(.off)
+            record(apps.map { (appPath($0), [fx.id]) }, on: rig.audio)
+            XCTAssertEqual(wrongMicrophoneLines(rig.app),
+                           ["Discord and 2 others record Seiren FX, which is silent while the mode is Off"])
             record(two.map { (appPath($0), [fx.id]) }, on: rig.audio)
             XCTAssertEqual(wrongMicrophoneLines(rig.app),
                            ["OBS and 1 other record Seiren FX, which is silent while the mode is Off"])
@@ -628,6 +630,7 @@ final class StatusMenuTests: XCTestCase {
     func testHelpersTakeTheirAppsNameAndABundleIdentifierIsNeverShown() throws {
         let rig = try makeApp(devices: [seiren, fx, fxFeeder])
         rig.app.engine.setEQEnabled(true)
+        rig.app.applyMode(.auto)
         let helper = "/Applications/Browser.app/Contents/Frameworks/Browser Helper.app/Contents/MacOS/Browser Helper"
         let unnamed = "An app records the Seiren directly, without your voice settings"
 
@@ -652,13 +655,13 @@ final class StatusMenuTests: XCTestCase {
                 (appPath("Zoom"), [seiren.id])], on: rig.audio)
         XCTAssertEqual(wrongMicrophoneLines(rig.app),
                        ["Zoom and 1 other record the Seiren directly, without your voice settings"])
+        record([("/System/Library/Frameworks/WebKit.framework/GPU", [seiren.id])], on: rig.audio,
+               bundleID: "com.apple.WebKit.GPU")
+        XCTAssertEqual(wrongMicrophoneLines(rig.app), [unnamed])
         record([("/usr/libexec/avconferenced", [fx.id])], on: rig.audio)
         rig.app.applyMode(.off)
         XCTAssertEqual(wrongMicrophoneLines(rig.app),
                        ["An app records Seiren FX, which is silent while the mode is Off"])
-        record([("/System/Library/Frameworks/WebKit.framework/GPU", [seiren.id])], on: rig.audio,
-               bundleID: "com.apple.WebKit.GPU")
-        XCTAssertEqual(wrongMicrophoneLines(rig.app), [unnamed])
     }
 
     func testThisAppIsNotNamedWhileItRecordsTheSeiren() throws {
@@ -673,7 +676,9 @@ final class StatusMenuTests: XCTestCase {
     }
 
     func testTheOpenMenuFollowsAppsWithinOneCheck() async throws {
-        for mode in [MonitorEngine.Mode.off, .always, .auto] {
+        let cases = [(MonitorEngine.Mode.off, fx.id, zoomOnFXWhileOff), (.always, seiren.id, zoomOnSeiren),
+                     (.auto, seiren.id, zoomOnSeiren)]
+        for (mode, device, line) in cases {
             let rig = try makeApp(devices: [seiren, fx, fxFeeder])
             let (app, menu) = (rig.app, rig.app.statusMenu)
             app.engine.delegate = app
@@ -684,11 +689,11 @@ final class StatusMenuTests: XCTestCase {
             await Task { @MainActor in }.value
             let before = menu.items
 
-            record([(appPath("Zoom"), [seiren.id])], on: rig.audio)
+            record([(appPath("Zoom"), [device])], on: rig.audio)
             rig.clock.advance(by: 1.5)
             await Task { @MainActor in }.value
-            XCTAssertEqual(shownWrongMicrophoneLines(app), [zoomOnSeiren], "\(mode)")
-            XCTAssertEqual(menu.items[2].title, zoomOnSeiren)
+            XCTAssertEqual(shownWrongMicrophoneLines(app), [line], "\(mode)")
+            XCTAssertEqual(menu.items[2].title, line)
 
             record([], on: rig.audio)
             rig.clock.advance(by: 1.5)
@@ -703,6 +708,7 @@ final class StatusMenuTests: XCTestCase {
                               hostFacts: .fixed(bundled: "3.0.1", installed: "2.0.0"))
         let (app, menu) = (rig.app, rig.app.statusMenu)
         app.engine.setEQEnabled(true)
+        app.applyMode(.auto)
         app.menuNeedsUpdate(menu)
         app.menuWillOpen(menu)
         defer { app.menuDidClose(menu) }

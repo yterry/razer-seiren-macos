@@ -361,7 +361,17 @@ package enum AudioDevices {
     }
 
     /// Whether macOS may count this app's own recording against `pid`.
-    package static func isSelfOrAncestor(_ pid: pid_t) -> Bool { selfAndAncestorPIDs.contains(pid) }
+    private static func isSelfOrAncestor(_ pid: pid_t) -> Bool { selfAndAncestorPIDs.contains(pid) }
+
+    private static func isMeteringUI(_ bundleID: String?) -> Bool {
+        bundleID.map(autoIgnoredBundleIDs.contains) ?? false
+    }
+
+    /// Leaves out our responsible process chain and system metering UI, which
+    /// are not real calls.
+    package static func otherRecorders(_ processes: [RecordingProcess]) -> [RecordingProcess] {
+        processes.filter { !isSelfOrAncestor($0.pid) && !isMeteringUI($0.bundleID) }
+    }
 
     /// Excludes our responsible process chain and system metering UI so an
     /// idle route cannot keep itself running. Nil means the per-process API is
@@ -375,23 +385,22 @@ package enum AudioDevices {
 
         let procs = processObjects()
 
-        var found: [RecordingProcess] = []
+        var running: [RecordingProcess] = []
         for p in procs {
             guard readUInt32(p, kAudioProcessPropertyIsRunningInput) == 1 else { continue }
             let inputs = processInputDeviceIDs(p)
             guard inputs.contains(where: { devices.contains($0) }) else { continue }
             let pid = readInt32(p, kAudioProcessPropertyPID) ?? -1
             let bid = readString(p, kAudioProcessPropertyBundleID)
-            let isUs = isSelfOrAncestor(pid)
-            let isMeteringUI = bid.map(autoIgnoredBundleIDs.contains) ?? false
             if !logged.isDisjoint(with: inputs) {
                 EventLog.shared.debug(category: .auto, message: "recording-from-Seiren pid=\(pid) " +
-                    "bundle=\(bid ?? "(no bundle id)") self/ancestor=\(isUs) meteringUI=\(isMeteringUI)")
+                    "bundle=\(bid ?? "(no bundle id)") self/ancestor=\(isSelfOrAncestor(pid)) " +
+                    "meteringUI=\(isMeteringUI(bid))")
             }
-            if isUs || isMeteringUI { continue }   // not a real call → ignore
-            found.append(RecordingProcess(pid: pid, bundleID: bid, objectID: p,
-                                          inputDeviceIDs: inputs))
+            running.append(RecordingProcess(pid: pid, bundleID: bid, objectID: p,
+                                            inputDeviceIDs: inputs))
         }
+        let found = otherRecorders(running)
         if !logged.isEmpty {
             let isRecorded = found.contains { !logged.isDisjoint(with: $0.inputDeviceIDs) }
             EventLog.shared.debug(category: .auto, message: "-> other app recording from Seiren? \(isRecorded) " +

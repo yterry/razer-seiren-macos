@@ -416,7 +416,7 @@ Click the microphone icon in the menu bar and look near the bottom of the menu.
   If it names your Mac's mic instead of the Seiren, the app did not find the Seiren and **Input ▸ Automatic** fell back to another mic.
   Unplug the Seiren and plug it back in, and check that **Input ▸** is set to **Automatic** or to the Seiren.
 - If the menu says that an app "records the Seiren directly, without your voice settings", choose **Seiren FX** as the microphone in that app.
-  The menu shows this on macOS 14 or later while the equalizer or noise suppression is on.
+  The menu shows this on macOS 14 or later while the equalizer or noise suppression is on and the mode is **On — always** or **Auto — only while an app uses the mic**.
 - If the menu shows neither of these lines, or on macOS 13, check that the recording app's microphone is **Seiren FX**.
 - Check that the mic's tap-to-mute LED is not red.
 - From a source checkout: `swift run seiren-probe inputs` lists every input and which one Automatic picks, and `swift run seiren-probe listen "Seiren FX"` prints what other apps hear, once a second.
