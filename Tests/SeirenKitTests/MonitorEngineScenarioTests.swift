@@ -1365,20 +1365,15 @@ final class MonitorEngineScenarioTests: XCTestCase {
         assertShutdownLeavesNothing(engine, hardware)
     }
 
-    func testRecordingAppsAreNilWheneverTheEngineDidNotCheckForThem() {
+    func testRecordingAppsAreCheckedInEveryModeAndNilOnlyBeforeMacOS14() {
         let hardware = FakeAudioHardware(devices: [seiren], clock: clock)
         hardware.recorders = [recorder(on: seiren.id)]
         let engine = makeEngine(on: hardware)
 
-        engine.setMode(.auto)
-        XCTAssertEqual(engine.recordingBundleIDs, ["us.zoom.xos"])
-        // With a Seiren these two modes decide without looking for recorders.
-        engine.setMode(.always)
-        XCTAssertNil(engine.recordingBundleIDs)
-        engine.setMode(.auto)
-        XCTAssertEqual(engine.recordingBundleIDs, ["us.zoom.xos"])
-        engine.setMode(.off)
-        XCTAssertNil(engine.recordingBundleIDs)
+        for mode in [MonitorEngine.Mode.auto, .always, .off] {
+            engine.setMode(mode)
+            XCTAssertEqual(engine.recordingBundleIDs, ["us.zoom.xos"], "\(mode)")
+        }
 
         hardware.recorders = []
         engine.setMode(.auto)
@@ -1390,6 +1385,104 @@ final class MonitorEngineScenarioTests: XCTestCase {
         XCTAssertNil(engine.recordingBundleIDs)
 
         assertShutdownLeavesNothing(engine, hardware)
+    }
+
+    func testRecordersAreCheckedWhileWatchedAndAddNoTimerOtherwise() {
+        for mode in [MonitorEngine.Mode.off, .always] {
+            let hardware = FakeAudioHardware(devices: [seiren, fx, fxFeeder], clock: clock)
+            hardware.recorders = [recorder(on: seiren.id)]
+            let engine = makeEngine(on: hardware)
+            engine.setMode(mode)
+            clock.advance(by: 0) // the device event of the route's own aggregate
+            XCTAssertEqual(engine.recorders.map(\.recordsSeiren), [true], "\(mode)")
+            let queries = hardware.recorderQueries
+            clock.advance(by: 30)
+            XCTAssertEqual(hardware.recorderQueries, queries, "\(mode): no check runs unless a host watches")
+
+            engine.watchesRecorders = true
+            let mark = hardware.calls.count
+            hardware.recorders = []
+            clock.advance(by: 1.5)
+            XCTAssertEqual(engine.recorders, [], "\(mode)")
+            XCTAssertEqual(lifecycleCalls(hardware, since: mark), [], "\(mode): a check must not touch the route")
+
+            engine.watchesRecorders = false
+            let stopped = hardware.recorderQueries
+            clock.advance(by: 30)
+            XCTAssertEqual(hardware.recorderQueries, stopped, "\(mode)")
+
+            engine.watchesRecorders = true
+            engine.shutdown()
+            clock.advance(by: 0) // the device event of the aggregate that is gone
+            XCTAssertEqual(clock.pendingTimerCount, 0, "\(mode): timers left")
+        }
+    }
+
+    func testBeforeMacOS14NothingIsAskedAboutRecorders() {
+        let hardware = FakeAudioHardware(devices: [seiren, fx, fxFeeder], clock: clock)
+        hardware.recordingProcessesSupported = false
+        hardware.recorders = [recorder(on: seiren.id)]
+        let engine = makeEngine(on: hardware)
+
+        for mode in [MonitorEngine.Mode.off, .always, .auto] {
+            engine.setMode(mode)
+            engine.watchesRecorders = true
+            clock.advance(by: 5)
+            engine.watchesRecorders = false
+        }
+
+        XCTAssertEqual(hardware.recorderQueries, 0)
+        XCTAssertEqual(engine.recorders, [])
+        assertShutdownLeavesNothing(engine, hardware)
+    }
+
+    func testAutoIgnoresAnAppOnASeirenThatIsNotItsSource() {
+        // The Seiren with the headphone jack is the source.
+        let hardware = FakeAudioHardware(devices: [seiren, mini, fx, fxFeeder], clock: clock)
+        hardware.recorders = [recorder(on: mini.id)]
+        let engine = makeEngine(on: hardware)
+
+        engine.setMode(.auto)
+        clock.advance(by: 5)
+
+        XCTAssertEqual(engine.activeSource, input(seiren, isSeiren: true))
+        XCTAssertEqual(engine.state, .waiting)
+        XCTAssertEqual(engine.recordingBundleIDs, [], "Copy Diagnostics lists what Auto decides on")
+        XCTAssertEqual(engine.recorders.map(\.recordsSeiren), [true])
+        assertShutdownLeavesNothing(engine, hardware)
+    }
+
+    func testWatchingRecordersKeepsAutosTimes() {
+        /// When Auto starts and stops for an app that records from 2 s to 7 s.
+        func changes(watching: Bool) -> [String] {
+            let clock = FakeClock()
+            let hardware = FakeAudioHardware(devices: [seiren], clock: clock)
+            let engine = MonitorEngine(hardware: hardware, clock: clock)
+            engine.setMode(.auto)
+            var last = engine.state
+            var changes: [String] = []
+            for tenth in 1...200 {
+                if tenth == 7 { engine.watchesRecorders = watching }
+                if tenth == 100 { engine.watchesRecorders = false }
+                if tenth == 20 { hardware.recorders = [recorder(on: seiren.id)] }
+                if tenth == 70 { hardware.recorders = [] }
+                clock.advance(by: 0.1)
+                if engine.state != last { changes.append("\(tenth): \(engine.state)") }
+                last = engine.state
+            }
+            engine.shutdown()
+            return changes
+        }
+
+        let unwatched = changes(watching: false)
+        XCTAssertEqual(unwatched.count, 2, "\(unwatched)")
+        XCTAssertEqual(changes(watching: true), unwatched)
+    }
+
+    func testThisProcessAndItsParentAreNotOtherRecorders() {
+        let processes = [(getpid(), nil), (getppid(), nil), (1, "com.apple.controlcenter"), (1, "us.zoom.xos")]
+            .map { AudioDevices.RecordingProcess(pid: $0, bundleID: $1, objectID: 0, inputDeviceIDs: []) }
+        XCTAssertEqual(AudioDevices.otherRecorders(processes).map(\.bundleID), ["us.zoom.xos"])
     }
 
     func testRecorderOnStreamMixAloneStartsAutoOnlyWhenStreamMixIsATrigger() throws {

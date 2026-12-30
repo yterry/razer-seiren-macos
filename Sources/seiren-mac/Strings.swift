@@ -97,6 +97,25 @@ enum Strings {
     static var fxRouteFailed: String {
         NSLocalizedString("menu.fxRouteFailed", bundle: .main, value: "Seiren FX couldn't start - apps using it hear silence", comment: "Menu line")
     }
+    /// `others` is how many apps besides `app` do the same.
+    static func recordsSeirenDirectly(_ app: String, others: Int) -> String {
+        switch others {
+        case 0: return String(format: NSLocalizedString("menu.recordsSeiren", bundle: .main, value: "%@ records the Seiren directly, without your voice settings", comment: "Menu line; %@ is an app name"), app)
+        case 1: return String(format: NSLocalizedString("menu.twoRecordSeiren", bundle: .main, value: "%@ and 1 other record the Seiren directly, without your voice settings", comment: "Menu line; %@ is an app name, and one more app does the same"), app)
+        default: return String(format: NSLocalizedString("menu.severalRecordSeiren", bundle: .main, value: "%1$@ and %2$ld others record the Seiren directly, without your voice settings", comment: "Menu line; %1$@ is an app name, %2$ld how many more apps do the same, at least 2"), app, others)
+        }
+    }
+    /// `others` is how many apps besides `app` do the same.
+    static func recordsFXWhileOff(_ app: String, others: Int) -> String {
+        switch others {
+        case 0: return String(format: NSLocalizedString("menu.recordsFXWhileOff", bundle: .main, value: "%@ records Seiren FX, which is silent while the mode is Off", comment: "Menu line; %@ is an app name"), app)
+        case 1: return String(format: NSLocalizedString("menu.twoRecordFXWhileOff", bundle: .main, value: "%@ and 1 other record Seiren FX, which is silent while the mode is Off", comment: "Menu line; %@ is an app name, and one more app does the same"), app)
+        default: return String(format: NSLocalizedString("menu.severalRecordFXWhileOff", bundle: .main, value: "%1$@ and %2$ld others record Seiren FX, which is silent while the mode is Off", comment: "Menu line; %1$@ is an app name, %2$ld how many more apps do the same, at least 2"), app, others)
+        }
+    }
+    static var unnamedApp: String {
+        NSLocalizedString("menu.unnamedApp", bundle: .main, value: "An app", comment: "Stands in for the app name at the start of a menu line when the name is not known")
+    }
     static var waitingForFXRecording: String {
         NSLocalizedString("menu.waitingForFXRecording", bundle: .main, value: "Starts when an app records from Seiren FX", comment: "Menu line")
     }

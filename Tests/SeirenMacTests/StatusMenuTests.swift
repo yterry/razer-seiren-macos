@@ -110,6 +110,7 @@ final class StatusMenuTests: XCTestCase {
         var app: AppDelegate
         var audio: FakeAudioHardware
         var defaults: UserDefaults
+        var clock: FakeClock
     }
 
     private let streamMix = FakeMixerHardware.Device(id: 30, uid: MonitorEngine.streamMixDeviceUID,
@@ -145,7 +146,7 @@ final class StatusMenuTests: XCTestCase {
             engine.shutdown()
             mixer.shutdown()
         }
-        return Rig(app: app, audio: audio, defaults: defaults)
+        return Rig(app: app, audio: audio, defaults: defaults, clock: clock)
     }
 
     private func menuItems(_ app: AppDelegate) -> [NSMenuItem] {
@@ -521,6 +522,220 @@ final class StatusMenuTests: XCTestCase {
 
             XCTAssertEqual(titles.filter { $0.contains(" · Seiren FX ") }, [line])
         }
+    }
+
+    // MARK: Apps on the wrong microphone
+
+    private let zoomOnSeiren = "Zoom records the Seiren directly, without your voice settings"
+    private let zoomOnFXWhileOff = "Zoom records Seiren FX, which is silent while the mode is Off"
+
+    /// Makes `apps` the ones that record, each from its own process.
+    private func record(_ apps: [(path: String?, devices: [AudioObjectID])], on audio: FakeAudioHardware,
+                        bundleID: String? = "com.example.app") {
+        audio.recorders = []
+        audio.executablePaths = [:]
+        for (index, app) in apps.enumerated() {
+            let pid = pid_t(4000 + index)
+            audio.recorders.append(.init(pid: pid, bundleID: bundleID, objectID: AudioObjectID(900 + index),
+                                         inputDeviceIDs: app.devices))
+            audio.executablePaths[pid] = app.path
+        }
+    }
+
+    private func appPath(_ name: String) -> String { "/Applications/\(name).app/Contents/MacOS/main" }
+
+    /// The lines about recording apps, after a fresh check, as when the menu opens.
+    private func wrongMicrophoneLines(_ app: AppDelegate) -> [String] {
+        app.menuNeedsUpdate(app.statusMenu)
+        return shownWrongMicrophoneLines(app)
+    }
+
+    private func shownWrongMicrophoneLines(_ app: AppDelegate) -> [String] {
+        app.statusMenu.items.map(\.title).filter {
+            $0.contains("the Seiren directly") || $0.contains("silent while the mode is Off")
+        }
+    }
+
+    func testAnAppThatRecordsTheSeirenAndNotSeirenFXIsNamedWhileVoiceSettingsAreOn() throws {
+        let rig = try makeApp(devices: [seiren, fx, fxFeeder])
+        let (app, audio) = (rig.app, rig.audio)
+        record([(appPath("Zoom"), [seiren.id])], on: audio)
+        app.applyMode(.always)
+        XCTAssertEqual(wrongMicrophoneLines(app), [], "the equalizer and the suppression are off")
+
+        app.engine.setEQEnabled(true)
+        for (mode, lines) in [(MonitorEngine.Mode.off, []), (.always, [zoomOnSeiren]), (.auto, [zoomOnSeiren])] {
+            app.applyMode(mode)
+            XCTAssertEqual(wrongMicrophoneLines(app), lines, "\(mode): Seiren FX is silent while the mode is Off")
+        }
+        XCTAssertEqual(app.statusMenu.items[2].title, zoomOnSeiren, "below the status line and the level bar")
+        XCTAssertFalse(app.statusMenu.items[2].isEnabled)
+        app.engine.setEQEnabled(false)
+        app.engine.setNoiseSuppression(.gate)
+        XCTAssertEqual(wrongMicrophoneLines(app), [zoomOnSeiren])
+
+        record([(appPath("Zoom"), [seiren.id, fx.id])], on: audio)
+        XCTAssertEqual(wrongMicrophoneLines(app), [])
+        record([(appPath("Zoom"), [seiren.id]), (appPath("Zoom"), [fx.id])], on: audio)
+        XCTAssertEqual(wrongMicrophoneLines(app), [], "two processes of one app")
+        record([(appPath("Zoom"), [fx.id])], on: audio)
+        XCTAssertEqual(wrongMicrophoneLines(app), [])
+
+        record([(appPath("Zoom"), [seiren.id])], on: audio)
+        audio.devices = [seiren]
+        XCTAssertEqual(wrongMicrophoneLines(app), [], "without Seiren FX")
+    }
+
+    func testNoAppIsSentToSeirenFXWhileSeirenFXCannotCarrySound() throws {
+        let code = kAudioHardwareUnspecifiedError
+        for mode in [MonitorEngine.Mode.always, .auto] {
+            // In Auto the standby starts first.
+            let standby = mode == .auto ? [noErr] : []
+            let fxFailed = try makeApp(devices: [seiren, fx, fxFeeder]) { $0.startResults = standby + [code] }
+            let denied = try makeApp(devices: [seiren, fx, fxFeeder], microphoneAccess: .denied)
+            let failed = try makeApp(devices: [seiren, fx, fxFeeder]) { $0.startResults = standby + [code, code] }
+            for (label, rig) in [("Seiren FX start failed", fxFailed), ("access denied", denied),
+                                 ("start failed", failed)] {
+                rig.app.engine.setEQEnabled(true)
+                record([(appPath("Zoom"), [seiren.id])], on: rig.audio)
+                rig.app.applyMode(mode)
+                XCTAssertTrue(rig.app.engine.fxRouteFailure != nil || rig.app.engine.state != .running,
+                              "\(mode), \(label): \(rig.app.engine.state)")
+                XCTAssertEqual(wrongMicrophoneLines(rig.app), [], "\(mode), \(label): Seiren FX gives silence")
+            }
+        }
+    }
+
+    func testAnAppThatRecordsSeirenFXIsNamedOnlyWhileTheModeIsOff() throws {
+        let rig = try makeApp(devices: [seiren, fx, fxFeeder])
+        record([(appPath("Zoom"), [fx.id])], on: rig.audio)
+
+        for (mode, lines) in [(MonitorEngine.Mode.off, [zoomOnFXWhileOff]), (.always, []), (.auto, [])] {
+            rig.app.applyMode(mode)
+            XCTAssertEqual(wrongMicrophoneLines(rig.app), lines, "\(mode)")
+        }
+    }
+
+    func testSeveralAppsShareOneLineThatNamesTheFirstByName() throws {
+        let rig = try makeApp(devices: [seiren, fx, fxFeeder])
+        rig.app.engine.setEQEnabled(true)
+        let names = ["Zoom", "Discord", "OBS"]
+
+        for order in [[0, 1, 2], [2, 1, 0], [1, 2, 0]] {
+            let apps = order.map { names[$0] }
+            let two = apps.filter { $0 != "Discord" }
+            rig.app.applyMode(.auto)
+            record(apps.map { (appPath($0), [seiren.id]) }, on: rig.audio)
+            XCTAssertEqual(wrongMicrophoneLines(rig.app),
+                           ["Discord and 2 others record the Seiren directly, without your voice settings"])
+            record(two.map { (appPath($0), [seiren.id]) }, on: rig.audio)
+            XCTAssertEqual(wrongMicrophoneLines(rig.app),
+                           ["OBS and 1 other record the Seiren directly, without your voice settings"])
+            rig.app.applyMode(.off)
+            record(apps.map { (appPath($0), [fx.id]) }, on: rig.audio)
+            XCTAssertEqual(wrongMicrophoneLines(rig.app),
+                           ["Discord and 2 others record Seiren FX, which is silent while the mode is Off"])
+            record(two.map { (appPath($0), [fx.id]) }, on: rig.audio)
+            XCTAssertEqual(wrongMicrophoneLines(rig.app),
+                           ["OBS and 1 other record Seiren FX, which is silent while the mode is Off"])
+        }
+    }
+
+    func testHelpersTakeTheirAppsNameAndABundleIdentifierIsNeverShown() throws {
+        let rig = try makeApp(devices: [seiren, fx, fxFeeder])
+        rig.app.engine.setEQEnabled(true)
+        rig.app.applyMode(.auto)
+        let helper = "/Applications/Browser.app/Contents/Frameworks/Browser Helper.app/Contents/MacOS/Browser Helper"
+        let unnamed = "An app records the Seiren directly, without your voice settings"
+
+        record([(helper, [seiren.id]), (helper, [seiren.id])], on: rig.audio)
+        XCTAssertEqual(wrongMicrophoneLines(rig.app),
+                       ["Browser records the Seiren directly, without your voice settings"])
+        for path in ["/opt/homebrew/bin/ffmpeg", "/usr/local/bin/ffmpeg", nil] {
+            record([(path, [seiren.id])], on: rig.audio)
+            XCTAssertEqual(wrongMicrophoneLines(rig.app), [unnamed], path ?? "no path")
+        }
+        record([(nil, [seiren.id]), (appPath("Zoom"), [seiren.id])], on: rig.audio)
+        XCTAssertEqual(wrongMicrophoneLines(rig.app),
+                       ["Zoom and 1 other record the Seiren directly, without your voice settings"])
+
+        // A system process that is not an app gives no line, but WebKit and avconferenced record for one.
+        let corespeechd = "/System/Library/PrivateFrameworks/CoreSpeech.framework/corespeechd"
+        record([(corespeechd, [seiren.id])], on: rig.audio)
+        XCTAssertEqual(wrongMicrophoneLines(rig.app), [])
+        record([("/usr/libexec/avconferenced", [seiren.id])], on: rig.audio)
+        XCTAssertEqual(wrongMicrophoneLines(rig.app), [unnamed])
+        record([("/usr/libexec/avconferenced", [seiren.id]), (corespeechd, [seiren.id]),
+                (appPath("Zoom"), [seiren.id])], on: rig.audio)
+        XCTAssertEqual(wrongMicrophoneLines(rig.app),
+                       ["Zoom and 1 other record the Seiren directly, without your voice settings"])
+        record([("/System/Library/Frameworks/WebKit.framework/GPU", [seiren.id])], on: rig.audio,
+               bundleID: "com.apple.WebKit.GPU")
+        XCTAssertEqual(wrongMicrophoneLines(rig.app), [unnamed])
+        record([("/usr/libexec/avconferenced", [fx.id])], on: rig.audio)
+        rig.app.applyMode(.off)
+        XCTAssertEqual(wrongMicrophoneLines(rig.app),
+                       ["An app records Seiren FX, which is silent while the mode is Off"])
+    }
+
+    func testThisAppIsNotNamedWhileItRecordsTheSeiren() throws {
+        let rig = try makeApp(devices: [seiren, fx, fxFeeder])
+        rig.app.engine.setEQEnabled(true)
+        rig.audio.ownInputs = [seiren.id]
+
+        rig.app.applyMode(.always)
+
+        XCTAssertEqual(rig.app.engine.state, .running)
+        XCTAssertEqual(wrongMicrophoneLines(rig.app), [])
+    }
+
+    func testTheOpenMenuFollowsAppsWithinOneCheck() async throws {
+        let cases = [(MonitorEngine.Mode.off, fx.id, zoomOnFXWhileOff), (.always, seiren.id, zoomOnSeiren),
+                     (.auto, seiren.id, zoomOnSeiren)]
+        for (mode, device, line) in cases {
+            let rig = try makeApp(devices: [seiren, fx, fxFeeder])
+            let (app, menu) = (rig.app, rig.app.statusMenu)
+            app.engine.delegate = app
+            app.engine.setEQEnabled(true)
+            app.applyMode(mode)
+            app.menuNeedsUpdate(menu)
+            app.menuWillOpen(menu)
+            await Task { @MainActor in }.value
+            let before = menu.items
+
+            record([(appPath("Zoom"), [device])], on: rig.audio)
+            rig.clock.advance(by: 1.5)
+            await Task { @MainActor in }.value
+            XCTAssertEqual(shownWrongMicrophoneLines(app), [line], "\(mode)")
+            XCTAssertEqual(menu.items[2].title, line)
+
+            record([], on: rig.audio)
+            rig.clock.advance(by: 1.5)
+            await Task { @MainActor in }.value
+            XCTAssertEqual(menu.items, before, "\(mode): only the line goes")
+            app.menuDidClose(menu)
+        }
+    }
+
+    func testTheOpenMenuKeepsTheSeirenFXRowsBelowTheLine() throws {
+        let rig = try makeApp(devices: [seiren, fxWithoutFeeder], mixerDevices: [mixerFX, streamMix],
+                              hostFacts: .fixed(bundled: "3.0.1", installed: "2.0.0"))
+        let (app, menu) = (rig.app, rig.app.statusMenu)
+        app.engine.setEQEnabled(true)
+        app.applyMode(.auto)
+        app.menuNeedsUpdate(menu)
+        app.menuWillOpen(menu)
+        defer { app.menuDidClose(menu) }
+
+        record([(appPath("Zoom"), [seiren.id])], on: rig.audio)
+        rig.clock.advance(by: 1.5)
+        app.rebuildMenu()
+        XCTAssertEqual(menu.items[2...4].map(\.title), [zoomOnSeiren, reinstallNotice, "Reinstall Seiren FX…"])
+
+        rig.audio.devices = [seiren]
+        rig.audio.fireDevicesChanged()
+        app.rebuildMenu()
+        XCTAssertFalse(menu.items.contains { $0.title == zoomOnSeiren || $0.title == reinstallNotice })
     }
 
     // MARK: Noise gate threshold

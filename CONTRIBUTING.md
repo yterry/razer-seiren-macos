@@ -180,6 +180,7 @@ Sources/
                      modes, Volume, Input ▸, Voice ▸ (EQ + noise suppression, Seiren FX install),
                      Stream Mixer ▸, Lighting ▸, Launch at Login
                      AppDelegate+{Voice,Mixer,Lighting,Driver,LaunchAtLogin,Diagnostics,FirstLaunch}.swift, MixerChannelView.swift, PercentSlider.swift
+                     AppDelegate+WrongMicrophone.swift (the lines about apps that record the wrong microphone)
                      LevelMeterView.swift (the level bar under the status line)
                      DriverInstaller.swift (Seiren FX install), HostFacts.swift (the app and Seiren FX facts
                      the menu reads, passed in so tests can fix them), Strings.swift (the app's menu and dialog
