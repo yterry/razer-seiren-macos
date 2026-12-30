@@ -4,24 +4,8 @@ import SeirenKit
 
 @MainActor
 final class SettingsTests: XCTestCase {
-    private func makeDefaults() throws -> UserDefaults {
-        // A suite named by an absolute path is stored at <path>.plist, so each test keeps its suite in its own
-        // temporary directory. A plain suite name would leave an empty plist in ~/Library/Preferences after
-        // removePersistentDomain, written by the preferences daemon after the test finishes.
-        let directory = FileManager.default.temporaryDirectory
-            .appendingPathComponent("SeirenKitTests.SettingsTests.\(UUID().uuidString)")
-        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-        let suiteName = directory.appendingPathComponent("defaults").path
-        let defaults = try XCTUnwrap(UserDefaults(suiteName: suiteName))
-        addTeardownBlock {
-            UserDefaults(suiteName: suiteName)?.removePersistentDomain(forName: suiteName)
-            try FileManager.default.removeItem(at: directory)
-        }
-        return defaults
-    }
-
     func testFreshInstallDefaults() throws {
-        let defaults = try makeDefaults()
+        let defaults = InMemoryDefaults()
         let settings = Settings(defaults)
 
         XCTAssertEqual(settings.mode, .off)
@@ -41,7 +25,7 @@ final class SettingsTests: XCTestCase {
     }
 
     func testFreshInstallOwesItsFirstRunUntilItIsRecorded() throws {
-        let defaults = try makeDefaults()
+        let defaults = InMemoryDefaults()
 
         XCTAssertFalse(Settings(defaults).firstRunDone)
         // A launch that ended before the first run was recorded still owes it.
@@ -62,7 +46,7 @@ final class SettingsTests: XCTestCase {
             ("before modes, monitoring off", ["monitoringEnabled": false]),
         ]
         for (name, stored) in earlierInstalls {
-            let defaults = try makeDefaults()
+            let defaults = InMemoryDefaults()
             for (key, value) in stored { defaults.set(value, forKey: key) }
 
             XCTAssertTrue(Settings(defaults).firstRunDone, name)
@@ -70,7 +54,7 @@ final class SettingsTests: XCTestCase {
     }
 
     func testVersionZeroMigratesEnabledMonitoringToAlways() throws {
-        let defaults = try makeDefaults()
+        let defaults = InMemoryDefaults()
         defaults.set(true, forKey: "monitoringEnabled")
 
         XCTAssertEqual(Settings(defaults).mode, .always)
@@ -79,7 +63,7 @@ final class SettingsTests: XCTestCase {
     }
 
     func testVersionZeroPreservesExistingMode() throws {
-        let defaults = try makeDefaults()
+        let defaults = InMemoryDefaults()
         defaults.set(true, forKey: "monitoringEnabled")
 
         for mode in ["off", "auto", "always", "future-mode"] {
@@ -94,7 +78,7 @@ final class SettingsTests: XCTestCase {
     }
 
     func testVersionFourMigrationReplacesBrandGreenInAnyLetterCase() throws {
-        let defaults = try makeDefaults()
+        let defaults = InMemoryDefaults()
         defaults.set(Int(ChromaEffect.static.rawValue), forKey: "lighting.effect")
 
         for color in ["44D62C", "44d62c", "44D62c", "44d62C"] {
@@ -110,7 +94,7 @@ final class SettingsTests: XCTestCase {
     }
 
     func testVersionFourMigrationPreservesOtherColors() throws {
-        let defaults = try makeDefaults()
+        let defaults = InMemoryDefaults()
 
         for color in ["00FF00", "aBcDeF", "FF0000"] {
             defaults.set(3, forKey: "schemaVersion")
@@ -123,7 +107,7 @@ final class SettingsTests: XCTestCase {
     }
 
     func testVersionFourDoesNotRepeatColorMigration() throws {
-        let defaults = try makeDefaults()
+        let defaults = InMemoryDefaults()
         defaults.set(4, forKey: "schemaVersion")
         defaults.set("44D62C", forKey: "lighting.color")
 
@@ -134,14 +118,14 @@ final class SettingsTests: XCTestCase {
     }
 
     func testUnknownModeFallsBackToOff() throws {
-        let defaults = try makeDefaults()
+        let defaults = InMemoryDefaults()
         defaults.set("unknown-mode", forKey: "monitorMode")
 
         XCTAssertEqual(Settings(defaults).mode, .off)
     }
 
     func testUnknownEQPresetFallsBackToFlat() throws {
-        let defaults = try makeDefaults()
+        let defaults = InMemoryDefaults()
         defaults.set("unknown-preset", forKey: "voice.eq.preset")
 
         XCTAssertEqual(Settings(defaults).eqPreset, .flat)
@@ -155,7 +139,7 @@ final class SettingsTests: XCTestCase {
     func testEachEQPresetAnEarlierVersionSavedRestoresItsBands() throws {
         for (saved, preset) in savedEQPresets {
             for enabled in [true, false] {
-                let defaults = try makeDefaults()
+                let defaults = InMemoryDefaults()
                 defaults.set(6, forKey: "schemaVersion")
                 defaults.set(enabled, forKey: "voice.eq.enabled")
                 defaults.set(saved, forKey: "voice.eq.preset")
@@ -170,7 +154,7 @@ final class SettingsTests: XCTestCase {
     }
 
     func testSavingAnEQPresetWritesTheValueEarlierVersionsRead() throws {
-        let defaults = try makeDefaults()
+        let defaults = InMemoryDefaults()
         let settings = Settings(defaults)
 
         for (saved, preset) in savedEQPresets {
@@ -180,7 +164,7 @@ final class SettingsTests: XCTestCase {
     }
 
     func testUndecodableMixerDataFallsBackToDefaultChannels() throws {
-        let defaults = try makeDefaults()
+        let defaults = InMemoryDefaults()
         defaults.set(Data("not JSON".utf8), forKey: "mixer.channels")
 
         XCTAssertEqual(Settings(defaults).mixerChannels, MixerEngine.defaultChannels)
@@ -208,14 +192,14 @@ final class SettingsTests: XCTestCase {
     ]
 
     func testOneUnreadableMixerChannelKeepsTheOthers() throws {
-        let defaults = try makeDefaults()
+        let defaults = InMemoryDefaults()
         defaults.set(Data(Self.mixWithAnUnknownChannel.utf8), forKey: "mixer.channels")
 
         XCTAssertEqual(Settings(defaults).mixerChannels, Self.readableChannels)
     }
 
     func testMixerElementThatIsNotAnObjectKeepsTheOthers() throws {
-        let defaults = try makeDefaults()
+        let defaults = InMemoryDefaults()
 
         for saved in Self.mixesWithAnElementThatIsNotAnObject {
             defaults.set(Data(saved.utf8), forKey: "mixer.channels")
@@ -224,7 +208,7 @@ final class SettingsTests: XCTestCase {
     }
 
     func testMixerWithNothingReadableFallsBackToDefaultChannels() throws {
-        let defaults = try makeDefaults()
+        let defaults = InMemoryDefaults()
         XCTAssertEqual(Settings(defaults).mixerChannels, MixerEngine.defaultChannels)
 
         for saved in Self.mixesWithNothingReadable {
@@ -234,7 +218,7 @@ final class SettingsTests: XCTestCase {
     }
 
     func testReadingMixerChannelsLeavesTheStoredBytesUnchanged() throws {
-        let defaults = try makeDefaults()
+        let defaults = InMemoryDefaults()
         _ = Settings(defaults).mixerChannels
         XCTAssertNil(defaults.object(forKey: "mixer.channels"))
 
@@ -248,7 +232,7 @@ final class SettingsTests: XCTestCase {
     }
 
     func testMixerChannelsInTheReleasedFormatAreRestoredAndSavedBack() throws {
-        let defaults = try makeDefaults()
+        let defaults = InMemoryDefaults()
         let released = #"[{"source":{"voice":{}},"name":"Voice","level":1,"muted":true},"#
             + #"{"source":{"desktop":{}},"name":"Desktop audio","level":0.4,"muted":false},"#
             + #"{"source":{"app":{"bundleID":"com.example.music"}},"name":"Music","level":0.3,"muted":false}]"#
@@ -271,7 +255,7 @@ final class SettingsTests: XCTestCase {
     }
 
     func testAutoStandbyReadsStoredValue() throws {
-        let defaults = try makeDefaults()
+        let defaults = InMemoryDefaults()
 
         // What `defaults write ... auto.standbyEnabled -bool <value>` stores.
         for enabled in [false, true] {
@@ -284,7 +268,7 @@ final class SettingsTests: XCTestCase {
     }
 
     func testUpdateCheckReadsStoredValue() throws {
-        let defaults = try makeDefaults()
+        let defaults = InMemoryDefaults()
 
         // What `defaults write ... updates.checkEnabled -bool <value>` stores.
         for enabled in [false, true] {
@@ -297,7 +281,7 @@ final class SettingsTests: XCTestCase {
     }
 
     func testUpdateCheckRoundTrips() throws {
-        let defaults = try makeDefaults()
+        let defaults = InMemoryDefaults()
         defaults.set(false, forKey: "updates.checkEnabled")
         let settings = Settings(defaults)
         XCTAssertFalse(settings.updateCheckEnabled)
@@ -310,7 +294,7 @@ final class SettingsTests: XCTestCase {
     }
 
     func testCrashReportSeenAtRoundTrips() throws {
-        let defaults = try makeDefaults()
+        let defaults = InMemoryDefaults()
         let seen = Date(timeIntervalSince1970: 1_800_000_000)
 
         Settings(defaults).crashReportSeenAt = seen
@@ -318,7 +302,7 @@ final class SettingsTests: XCTestCase {
     }
 
     func testModeRoundTrips() throws {
-        let defaults = try makeDefaults()
+        let defaults = InMemoryDefaults()
         let settings = Settings(defaults)
 
         for mode: MonitorEngine.Mode in [.always, .auto, .off] {
@@ -328,7 +312,7 @@ final class SettingsTests: XCTestCase {
     }
 
     func testInputPreferenceAndNameRoundTrip() throws {
-        let defaults = try makeDefaults()
+        let defaults = InMemoryDefaults()
         let settings = Settings(defaults)
         settings.inputPreference = .device(uid: "test-microphone-uid")
         settings.inputSourceName = "Test microphone"
@@ -344,7 +328,7 @@ final class SettingsTests: XCTestCase {
     }
 
     func testPlayThroughToRestoreRoundTrips() throws {
-        let defaults = try makeDefaults()
+        let defaults = InMemoryDefaults()
         XCTAssertEqual(Settings(defaults).playThroughToRestore, [])
 
         Settings(defaults).playThroughToRestore = ["first-uid", "second-uid"]
@@ -355,7 +339,7 @@ final class SettingsTests: XCTestCase {
     }
 
     func testLevelRoundTrips() throws {
-        let defaults = try makeDefaults()
+        let defaults = InMemoryDefaults()
         let settings = Settings(defaults)
 
         for level: Float in [0, 0.375, 1] {
@@ -369,7 +353,7 @@ final class SettingsTests: XCTestCase {
     }
 
     func testDamagedLevelReadsAsUnsetAndOutOfRangeLevelIsClamped() throws {
-        let defaults = try makeDefaults()
+        let defaults = InMemoryDefaults()
 
         defaults.set(Double.nan, forKey: "monitorLevel")
         XCTAssertNil(Settings(defaults).level)
@@ -382,7 +366,7 @@ final class SettingsTests: XCTestCase {
     }
 
     func testStoredLevelThatIsNotANumberReadsAsUnset() throws {
-        let defaults = try makeDefaults()
+        let defaults = InMemoryDefaults()
 
         let notNumbers: [Any] = ["loud", "", "nan", Data([1, 2]), true, false]
         for value in notNumbers {
@@ -396,7 +380,7 @@ final class SettingsTests: XCTestCase {
     }
 
     func testEQRoundTrips() throws {
-        let defaults = try makeDefaults()
+        let defaults = InMemoryDefaults()
         let settings = Settings(defaults)
 
         for enabled in [true, false] {
@@ -410,7 +394,7 @@ final class SettingsTests: XCTestCase {
     }
 
     func testNoiseSuppressionRoundTrips() throws {
-        let defaults = try makeDefaults()
+        let defaults = InMemoryDefaults()
         let settings = Settings(defaults)
 
         for mode: MonitorEngine.NoiseSuppression in [.gate, .studio, .off] {
@@ -420,7 +404,7 @@ final class SettingsTests: XCTestCase {
     }
 
     func testGateThresholdRoundTrips() throws {
-        let defaults = try makeDefaults()
+        let defaults = InMemoryDefaults()
         let settings = Settings(defaults)
 
         for threshold: Float in [-60, -40, -50] {
@@ -431,7 +415,7 @@ final class SettingsTests: XCTestCase {
     }
 
     func testStoredGateThresholdThatIsNotARoomChoiceReadsAsTheDefault() throws {
-        let defaults = try makeDefaults()
+        let defaults = InMemoryDefaults()
         XCTAssertEqual(Settings(defaults).gateThreshold, -50)
 
         // A suite written before the key existed.
@@ -447,7 +431,7 @@ final class SettingsTests: XCTestCase {
     }
 
     func testMixerRoundTrips() throws {
-        let defaults = try makeDefaults()
+        let defaults = InMemoryDefaults()
         let settings = Settings(defaults)
         let channels: [MixerEngine.Channel] = [
             .init(source: .voice, name: "Voice", level: 0.5, muted: true),
@@ -464,7 +448,7 @@ final class SettingsTests: XCTestCase {
     }
 
     func testOnlyStoredIntegerEffectsRestoreLighting() throws {
-        let defaults = try makeDefaults()
+        let defaults = InMemoryDefaults()
         defaults.set(Settings.currentSchema, forKey: "schemaVersion")
         defaults.set("AABBCC", forKey: "lighting.color")
 
@@ -479,7 +463,7 @@ final class SettingsTests: XCTestCase {
     }
 
     func testRecognizedLightingEffectsRoundTrip() throws {
-        let defaults = try makeDefaults()
+        let defaults = InMemoryDefaults()
         for effect in ChromaEffect.allCases {
             let state = LightingState(effect: effect, brightnessPercent: 65)
             Settings(defaults).lightingState = state
@@ -488,7 +472,7 @@ final class SettingsTests: XCTestCase {
     }
 
     func testColorlessLightingReplacesSavedColorAndKeepsZeroBrightness() throws {
-        let defaults = try makeDefaults()
+        let defaults = InMemoryDefaults()
         let settings = Settings(defaults)
         settings.lightingState = LightingState(effect: .static, color: RGB(12, 34, 56))
 
@@ -500,7 +484,7 @@ final class SettingsTests: XCTestCase {
     }
 
     func testLightingBrightnessIsClampedWhenRestoringAndSaving() throws {
-        let defaults = try makeDefaults()
+        let defaults = InMemoryDefaults()
         defaults.set(Int(ChromaEffect.spectrum.rawValue), forKey: "lighting.effect")
         for (level, expected) in [(-1, 0), (101, 100)] {
             defaults.set(level, forKey: "lighting.brightness")
@@ -512,7 +496,7 @@ final class SettingsTests: XCTestCase {
     }
 
     func testStoredBrightnessThatIsNotANumberReadsAsFull() throws {
-        let defaults = try makeDefaults()
+        let defaults = InMemoryDefaults()
         defaults.set(Int(ChromaEffect.spectrum.rawValue), forKey: "lighting.effect")
 
         let stored: [(Any, Int)] = [
@@ -526,7 +510,7 @@ final class SettingsTests: XCTestCase {
     }
 
     func testLightingWithColorRoundTripsAndCanBeCleared() throws {
-        let defaults = try makeDefaults()
+        let defaults = InMemoryDefaults()
         let settings = Settings(defaults)
         let state = LightingState(effect: .static, color: RGB(12, 34, 56), brightnessPercent: 40)
         settings.lightingState = state
@@ -541,7 +525,7 @@ final class SettingsTests: XCTestCase {
     }
 
     func testFutureSchemaLeavesStoredValuesUntouched() throws {
-        let defaults = try makeDefaults()
+        let defaults = InMemoryDefaults()
         let stored: [String: Any] = [
             "schemaVersion": Settings.currentSchema + 1,
             "monitoringEnabled": true,

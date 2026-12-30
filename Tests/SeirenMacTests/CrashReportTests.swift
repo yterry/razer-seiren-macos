@@ -13,15 +13,6 @@ final class CrashReportTests: XCTestCase {
         return directory
     }
 
-    /// A throwaway suite stored in its own temporary directory, never the standard domain.
-    private func makeSettings() throws -> Settings {
-        let directory = try makeDirectory()
-        let suiteName = directory.appendingPathComponent("defaults").path
-        let defaults = try XCTUnwrap(UserDefaults(suiteName: suiteName))
-        addTeardownBlock { UserDefaults(suiteName: suiteName)?.removePersistentDomain(forName: suiteName) }
-        return Settings(defaults)
-    }
-
     private func writeReport(in directory: URL, modified: Date) throws -> URL {
         let report = directory.appendingPathComponent("seiren-mac-2026-11-14-090000.ips")
         try Data("{}".utf8).write(to: report)
@@ -31,7 +22,7 @@ final class CrashReportTests: XCTestCase {
 
     func testReportIsOfferedUntilItHasBeenSeen() throws {
         let directory = try makeDirectory()
-        let settings = try makeSettings()
+        let settings = Settings(InMemoryDefaults())
         let crashed = Date(timeIntervalSinceNow: -60)
         let report = try writeReport(in: directory, modified: crashed)
 
@@ -44,7 +35,7 @@ final class CrashReportTests: XCTestCase {
 
     func testFirstLaunchWithoutSeenTimeOffersOlderReportNeverAndStoresLaunchTime() throws {
         let directory = try makeDirectory()
-        let settings = try makeSettings()
+        let settings = Settings(InMemoryDefaults())
         _ = try writeReport(in: directory, modified: Date(timeIntervalSinceNow: -30 * 24 * 3600))
         let launched = Date()
 
@@ -55,7 +46,7 @@ final class CrashReportTests: XCTestCase {
 
     func testMissingDirectoryOffersNothingAndLogsOneEntry() throws {
         let missing = try makeDirectory().appendingPathComponent("DiagnosticReports", isDirectory: true)
-        let settings = try makeSettings()
+        let settings = Settings(InMemoryDefaults())
         settings.crashReportSeenAt = .distantPast
         // A full log drops its oldest entry for each new one, so its count stays the same.
         for index in 0..<EventLog.capacity {

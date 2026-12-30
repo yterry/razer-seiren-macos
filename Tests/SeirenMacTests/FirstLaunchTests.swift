@@ -5,20 +5,6 @@ import XCTest
 
 @MainActor
 final class FirstLaunchTests: XCTestCase {
-    /// A throwaway suite stored in its own temporary directory, never the standard domain.
-    private func makeDefaults() throws -> UserDefaults {
-        let directory = FileManager.default.temporaryDirectory
-            .appendingPathComponent("SeirenMacTests.FirstLaunchTests.\(UUID().uuidString)")
-        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-        let suiteName = directory.appendingPathComponent("defaults").path
-        let defaults = try XCTUnwrap(UserDefaults(suiteName: suiteName))
-        addTeardownBlock {
-            UserDefaults(suiteName: suiteName)?.removePersistentDomain(forName: suiteName)
-            try FileManager.default.removeItem(at: directory)
-        }
-        return defaults
-    }
-
     /// One launch: returns whether the welcome was shown and whether Auto was turned on.
     private func launch(_ defaults: UserDefaults,
                         answering answer: NSApplication.ModalResponse) -> (asked: Bool, turnedOnAuto: Bool) {
@@ -41,7 +27,7 @@ final class FirstLaunchTests: XCTestCase {
     }
 
     func testTurnOnAutoTurnsAutoOnAndTheWelcomeNeverReturns() throws {
-        let defaults = try makeDefaults()
+        let defaults = InMemoryDefaults()
 
         let first = launch(defaults, answering: .alertFirstButtonReturn)
         XCTAssertTrue(first.asked)
@@ -53,7 +39,7 @@ final class FirstLaunchTests: XCTestCase {
     }
 
     func testNotNowLeavesTheAppInOffAndTheWelcomeNeverReturns() throws {
-        let defaults = try makeDefaults()
+        let defaults = InMemoryDefaults()
 
         let first = launch(defaults, answering: .alertSecondButtonReturn)
         XCTAssertTrue(first.asked)
@@ -66,7 +52,7 @@ final class FirstLaunchTests: XCTestCase {
     }
 
     func testAnUpgradeWithASavedModeShowsNoWelcome() throws {
-        let defaults = try makeDefaults()
+        let defaults = InMemoryDefaults()
         defaults.set(6, forKey: "schemaVersion")
         defaults.set("always", forKey: "monitorMode")
 

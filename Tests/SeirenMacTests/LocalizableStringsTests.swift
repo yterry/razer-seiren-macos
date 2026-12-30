@@ -60,15 +60,7 @@ final class LocalizableStringsTests: XCTestCase {
     /// saved still checks the saved preset and saves what earlier versions read.
     @MainActor
     func testPresetMenuItemsCheckAndSaveByIdentifierWhateverTheirLabels() throws {
-        let directory = FileManager.default.temporaryDirectory
-            .appendingPathComponent("SeirenMacTests.LocalizableStringsTests.\(UUID().uuidString)")
-        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-        let suiteName = directory.appendingPathComponent("defaults").path
-        let defaults = try XCTUnwrap(UserDefaults(suiteName: suiteName))
-        addTeardownBlock {
-            UserDefaults(suiteName: suiteName)?.removePersistentDomain(forName: suiteName)
-            try FileManager.default.removeItem(at: directory)
-        }
+        let defaults = InMemoryDefaults()
         let saved = ["Flat", "Podcast", "Studio", "Broadcast"]
         let labels = ["Plano", "Pódcast", "Estudio", "Radio"]
 

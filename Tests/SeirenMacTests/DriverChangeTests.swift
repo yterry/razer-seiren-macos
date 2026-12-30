@@ -121,17 +121,11 @@ final class DriverChangeTests: XCTestCase {
 
     private func makeRig(_ action: Action, confirmation: NSApplication.ModalResponse = .alertFirstButtonReturn,
                          result: DriverInstaller.Result = .ok) throws -> Rig {
-        let directory = FileManager.default.temporaryDirectory
-            .appendingPathComponent("SeirenMacTests.DriverChangeTests.\(UUID().uuidString)")
-        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-        let suiteName = directory.appendingPathComponent("defaults").path
-        let defaults = try XCTUnwrap(UserDefaults(suiteName: suiteName))
+        let defaults = InMemoryDefaults()
         let rig = try Rig(action, defaults: defaults, confirmation: confirmation, result: result)
         addTeardownBlock { @MainActor in
             rig.app.engine.shutdown()
             rig.app.mixer.shutdown()
-            UserDefaults(suiteName: suiteName)?.removePersistentDomain(forName: suiteName)
-            try FileManager.default.removeItem(at: directory)
         }
         return rig
     }
