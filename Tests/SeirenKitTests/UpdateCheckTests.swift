@@ -45,20 +45,6 @@ final class UpdateCheckTests: XCTestCase {
 
     private struct Offline: Error {}
 
-    /// A throwaway suite stored in its own temporary directory, never the standard domain.
-    private func makeDefaults() throws -> UserDefaults {
-        let directory = FileManager.default.temporaryDirectory
-            .appendingPathComponent("SeirenKitTests.UpdateCheckTests.\(UUID().uuidString)")
-        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-        let suiteName = directory.appendingPathComponent("defaults").path
-        let defaults = try XCTUnwrap(UserDefaults(suiteName: suiteName))
-        addTeardownBlock {
-            UserDefaults(suiteName: suiteName)?.removePersistentDomain(forName: suiteName)
-            try FileManager.default.removeItem(at: directory)
-        }
-        return defaults
-    }
-
     func testVersionComparison() throws {
         let v1_10 = try XCTUnwrap(ReleaseVersion("1.10.0"))
         let v1_9 = try XCTUnwrap(ReleaseVersion("1.9.0"))
@@ -77,7 +63,7 @@ final class UpdateCheckTests: XCTestCase {
 
     func testNewerReleaseIsAvailableAndLinksToItsReleasePage() async throws {
         let github = FakeGitHub(latestTag: "v1.10.0")
-        let checker = UpdateChecker(settings: Settings(try makeDefaults()), runningVersion: "1.9.0", fetch: github.fetch)
+        let checker = UpdateChecker(settings: Settings(InMemoryDefaults()), runningVersion: "1.9.0", fetch: github.fetch)
         var changes = 0
         checker.onChange = { changes += 1 }
 
@@ -95,7 +81,7 @@ final class UpdateCheckTests: XCTestCase {
 
     func testRequestIsAPlainGETForTheLatestRelease() async throws {
         let github = FakeGitHub(latestTag: "v1.5.0")
-        let checker = UpdateChecker(settings: Settings(try makeDefaults()), runningVersion: "1.5.0", fetch: github.fetch)
+        let checker = UpdateChecker(settings: Settings(InMemoryDefaults()), runningVersion: "1.5.0", fetch: github.fetch)
 
         await checker.check()
 
@@ -110,7 +96,7 @@ final class UpdateCheckTests: XCTestCase {
     func testSameOrOlderReleaseShowsNothing() async throws {
         for running in ["1.10.0", "1.11.0", "2.0.0"] {
             let github = FakeGitHub(latestTag: "v1.10.0")
-            let checker = UpdateChecker(settings: Settings(try makeDefaults()), runningVersion: running, fetch: github.fetch)
+            let checker = UpdateChecker(settings: Settings(InMemoryDefaults()), runningVersion: running, fetch: github.fetch)
             await checker.check()
             XCTAssertEqual(github.requests.count, 1, running)
             XCTAssertNil(checker.available, running)
@@ -121,7 +107,7 @@ final class UpdateCheckTests: XCTestCase {
         let github = FakeGitHub(latestTag: "v1.5.0")
         let launch = Date(timeIntervalSinceReferenceDate: 800_000_000)
         var clock = launch
-        let checker = UpdateChecker(settings: Settings(try makeDefaults()), runningVersion: "1.5.0",
+        let checker = UpdateChecker(settings: Settings(InMemoryDefaults()), runningVersion: "1.5.0",
                                     fetch: github.fetch, now: { clock })
 
         await checker.check()
@@ -152,7 +138,7 @@ final class UpdateCheckTests: XCTestCase {
             github.answerFromNowOn(like: failure)
             let launch = Date(timeIntervalSinceReferenceDate: 800_000_000)
             var clock = launch
-            let checker = UpdateChecker(settings: Settings(try makeDefaults()), runningVersion: "1.9.0",
+            let checker = UpdateChecker(settings: Settings(InMemoryDefaults()), runningVersion: "1.9.0",
                                         fetch: github.fetch, now: { clock })
 
             await checker.check()
@@ -188,7 +174,7 @@ final class UpdateCheckTests: XCTestCase {
         let github = FakeGitHub(latestTag: "v1.10.0")
         let launch = Date(timeIntervalSinceReferenceDate: 800_000_000)
         var clock = launch
-        let checker = UpdateChecker(settings: Settings(try makeDefaults()), runningVersion: "1.9.0",
+        let checker = UpdateChecker(settings: Settings(InMemoryDefaults()), runningVersion: "1.9.0",
                                     fetch: github.fetch, now: { clock })
         var changes = 0
         checker.onChange = { changes += 1 }
@@ -215,9 +201,9 @@ final class UpdateCheckTests: XCTestCase {
     }
 
     func testTurnedOffCheckOrDevelopmentBuildMakesNoRequestOnAnyTick() async throws {
-        let turnedOff = try makeDefaults()
+        let turnedOff = InMemoryDefaults()
         turnedOff.set(false, forKey: "updates.checkEnabled")
-        let cases = [(Settings(turnedOff), "1.0.0"), (Settings(try makeDefaults()), "0.0.0-dev")]
+        let cases = [(Settings(turnedOff), "1.0.0"), (Settings(InMemoryDefaults()), "0.0.0-dev")]
         for (settings, running) in cases {
             let github = FakeGitHub(latestTag: "v9.0.0")
             let launch = Date(timeIntervalSinceReferenceDate: 800_000_000)
@@ -238,7 +224,7 @@ final class UpdateCheckTests: XCTestCase {
 
     func testDevelopmentBuildMakesNoRequest() async throws {
         let github = FakeGitHub(latestTag: "v1.10.0")
-        let checker = UpdateChecker(settings: Settings(try makeDefaults()), runningVersion: "0.0.0-dev", fetch: github.fetch)
+        let checker = UpdateChecker(settings: Settings(InMemoryDefaults()), runningVersion: "0.0.0-dev", fetch: github.fetch)
 
         await checker.check()
 
@@ -255,7 +241,7 @@ final class UpdateCheckTests: XCTestCase {
             FakeGitHub(latestTag: "nightly"),
         ]
         for github in failures {
-            let checker = UpdateChecker(settings: Settings(try makeDefaults()), runningVersion: "1.9.0", fetch: github.fetch)
+            let checker = UpdateChecker(settings: Settings(InMemoryDefaults()), runningVersion: "1.9.0", fetch: github.fetch)
             var changes = 0
             checker.onChange = { changes += 1 }
 
@@ -268,7 +254,7 @@ final class UpdateCheckTests: XCTestCase {
     }
 
     func testTurnedOffCheckMakesNoRequestOnAnyLaunch() async throws {
-        let defaults = try makeDefaults()
+        let defaults = InMemoryDefaults()
         defaults.set(false, forKey: "updates.checkEnabled")
 
         for _ in 0..<2 {
@@ -299,7 +285,7 @@ final class UpdateCheckTests: XCTestCase {
 
     /// A checker in version 1.0.0 whose hourly tick and wall clock both follow one fake clock.
     private func makeRig(_ github: FakeGitHub, enabled: Bool = true) throws -> Rig {
-        let defaults = try makeDefaults()
+        let defaults = InMemoryDefaults()
         if !enabled { defaults.set(false, forKey: "updates.checkEnabled") }
         let settings = Settings(defaults)
         let clock = FakeClock()
@@ -394,7 +380,7 @@ final class UpdateCheckTests: XCTestCase {
     /// A request can still be waiting for GitHub when the check is turned off.
     func testAnswerThatArrivesAfterTheCheckWasTurnedOffShowsNothing() async throws {
         let github = FakeGitHub(latestTag: "v9.0.0")
-        let settings = Settings(try makeDefaults())
+        let settings = Settings(InMemoryDefaults())
         let checker = UpdateChecker(settings: settings, runningVersion: "1.0.0", fetch: { request in
             await MainActor.run { settings.updateCheckEnabled = false }
             return try await github.fetch(request)

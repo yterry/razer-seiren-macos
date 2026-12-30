@@ -7,8 +7,8 @@ import XCTest
 
 /// What a click on each Mode, Input, Volume and Voice item changes in the
 /// engine and in the saved settings, and the menu rows that depend on the
-/// engine's state. Every app here runs on `FakeAudioHardware` with a temporary
-/// preferences suite.
+/// engine's state. Every app here runs on `FakeAudioHardware` with settings
+/// kept in memory.
 ///
 /// No test performs an action that reaches outside the test process: the
 /// clipboard, a URL, the login item or Quit.
@@ -62,11 +62,7 @@ final class MenuActionTests: XCTestCase {
     /// An app that has applied its saved mode, Off, as at launch: the engine
     /// has read the device list and the menu is populated.
     private func makeApp(devices: [Device], configure: (FakeAudioHardware) -> Void = { _ in }) throws -> Rig {
-        let directory = FileManager.default.temporaryDirectory
-            .appendingPathComponent("SeirenMacTests.MenuActionTests.\(UUID().uuidString)")
-        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-        let suiteName = directory.appendingPathComponent("defaults").path
-        let defaults = try XCTUnwrap(UserDefaults(suiteName: suiteName))
+        let defaults = InMemoryDefaults()
         let clock = FakeClock()
         let audio = FakeAudioHardware(devices: devices, clock: clock)
         configure(audio)
@@ -84,8 +80,6 @@ final class MenuActionTests: XCTestCase {
             engine.setNoiseSuppression(.off)
             engine.shutdown()
             mixer.shutdown()
-            UserDefaults(suiteName: suiteName)?.removePersistentDomain(forName: suiteName)
-            try FileManager.default.removeItem(at: directory)
         }
         app.applySavedMode()
         return Rig(app: app, audio: audio, defaults: defaults)

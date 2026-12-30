@@ -37,11 +37,7 @@ final class DriverRestartTests: XCTestCase {
     }
 
     private func makeApp() throws -> AppDelegate {
-        let directory = FileManager.default.temporaryDirectory
-            .appendingPathComponent("SeirenMacTests.DriverRestartTests.\(UUID().uuidString)")
-        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-        let suiteName = directory.appendingPathComponent("defaults").path
-        let defaults = try XCTUnwrap(UserDefaults(suiteName: suiteName))
+        let defaults = InMemoryDefaults()
         let mixerHardware = FakeMixerHardware(devices: [
             .init(id: 20, uid: MonitorEngine.fxDeviceUID, name: "Seiren FX", inputStreams: 1),
             .init(id: 30, uid: MonitorEngine.streamMixDeviceUID, name: "Seiren Stream Mix",
@@ -57,8 +53,6 @@ final class DriverRestartTests: XCTestCase {
         addTeardownBlock { @MainActor in
             engine.shutdown()
             mixer.shutdown()
-            UserDefaults(suiteName: suiteName)?.removePersistentDomain(forName: suiteName)
-            try FileManager.default.removeItem(at: directory)
         }
         return app
     }

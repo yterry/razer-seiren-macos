@@ -2090,7 +2090,7 @@ final class MonitorEngineScenarioTests: XCTestCase {
     func testMonitoringTurnsTheMicrophonesOwnMonitoringOffOnceAndStoppingTurnsItBackOn() throws {
         for devices in [[seirenPlayingThrough], [seirenPlayingThrough, fx, fxFeeder]] {
             let hardware = FakeAudioHardware(devices: devices, clock: clock)
-            let settings = Settings(try makeDefaults())
+            let settings = Settings(InMemoryDefaults())
             var notesAtWrite: [[String]] = []
             hardware.onSetPlayThrough = { notesAtWrite.append(settings.playThroughToRestore) }
             let engine = makeEngine(on: hardware, settings: settings)
@@ -2117,7 +2117,7 @@ final class MonitorEngineScenarioTests: XCTestCase {
 
     func testShutdownTurnsTheMicrophonesOwnMonitoringBackOn() throws {
         let hardware = FakeAudioHardware(devices: [seirenPlayingThrough], clock: clock)
-        let settings = Settings(try makeDefaults())
+        let settings = Settings(InMemoryDefaults())
         let engine = makeEngine(on: hardware, settings: settings)
         engine.setMode(.always)
 
@@ -2128,7 +2128,7 @@ final class MonitorEngineScenarioTests: XCTestCase {
     }
 
     func testNewEngineAfterAnUncleanStopTurnsTheMicrophonesOwnMonitoringBackOn() throws {
-        let defaults = try makeDefaults()
+        let defaults = InMemoryDefaults()
         let hardware = FakeAudioHardware(devices: [seirenPlayingThrough], clock: clock)
         makeEngine(on: hardware, settings: Settings(defaults)).setMode(.always)
         XCTAssertEqual(hardware.devices.map(\.playThrough), [false])
@@ -2149,7 +2149,7 @@ final class MonitorEngineScenarioTests: XCTestCase {
             var device = seiren
             device.playThrough = playThrough
             let hardware = FakeAudioHardware(devices: [device], clock: clock)
-            let settings = Settings(try makeDefaults())
+            let settings = Settings(InMemoryDefaults())
             let engine = makeEngine(on: hardware, settings: settings)
             engine.setMode(.always)
             XCTAssertEqual(engine.state, .running)
@@ -2164,7 +2164,7 @@ final class MonitorEngineScenarioTests: XCTestCase {
     func testMonitorLevelCrossingZeroTurnsTheMicrophonesOwnMonitoringOffAndBackOn() throws {
         for devices in [[seirenPlayingThrough], [seirenPlayingThrough, fx, fxFeeder]] {
             let hardware = FakeAudioHardware(devices: devices, clock: clock)
-            let settings = Settings(try makeDefaults())
+            let settings = Settings(InMemoryDefaults())
             let engine = makeEngine(on: hardware, settings: settings)
             engine.level = 0
 
@@ -2199,7 +2199,7 @@ final class MonitorEngineScenarioTests: XCTestCase {
         var device = seiren
         device.playThrough = false
         let hardware = FakeAudioHardware(devices: [device], clock: clock)
-        let settings = Settings(try makeDefaults())
+        let settings = Settings(InMemoryDefaults())
         let engine = makeEngine(on: hardware, settings: settings)
         engine.level = 0
         engine.setMode(.always)
@@ -2221,7 +2221,7 @@ final class MonitorEngineScenarioTests: XCTestCase {
         for device in [otherMic, jackless] {
             let hardware = FakeAudioHardware(devices: [device, fx, fxFeeder], clock: clock)
             hardware.recorders = [recorder(on: fx.id)]
-            let engine = makeEngine(on: hardware, settings: Settings(try makeDefaults()))
+            let engine = makeEngine(on: hardware, settings: Settings(InMemoryDefaults()))
             engine.setInputPreference(.device(uid: device.uid))
             engine.setMode(.always)
             XCTAssertEqual(engine.state, .running)
@@ -2233,7 +2233,7 @@ final class MonitorEngineScenarioTests: XCTestCase {
 
     func testMicrophoneUnpluggedWhileMonitoredGetsItsOwnMonitoringBackWhenItReturns() throws {
         let hardware = FakeAudioHardware(devices: [seirenPlayingThrough], clock: clock)
-        let settings = Settings(try makeDefaults())
+        let settings = Settings(InMemoryDefaults())
         let engine = makeEngine(on: hardware, settings: settings)
         engine.setMode(.always)
         let unplugged = try XCTUnwrap(hardware.devices.first)
@@ -2252,7 +2252,7 @@ final class MonitorEngineScenarioTests: XCTestCase {
 
     func testMicrophonesOwnMonitoringStaysOffWhileTheRouteMovesToSeirenFX() throws {
         let hardware = FakeAudioHardware(devices: [seirenPlayingThrough], clock: clock)
-        let engine = makeEngine(on: hardware, settings: Settings(try makeDefaults()))
+        let engine = makeEngine(on: hardware, settings: Settings(InMemoryDefaults()))
         engine.setMode(.always)
         XCTAssertFalse(engine.isRoutingThroughFX)
 
@@ -2265,7 +2265,7 @@ final class MonitorEngineScenarioTests: XCTestCase {
 
     func testStalledRouteTurnsTheMicrophonesOwnMonitoringBackOnUntilItRestarts() throws {
         let hardware = FakeAudioHardware(devices: [seirenPlayingThrough], clock: clock)
-        let engine = makeEngine(on: hardware, settings: Settings(try makeDefaults()))
+        let engine = makeEngine(on: hardware, settings: Settings(InMemoryDefaults()))
         engine.setMode(.always)
 
         hardware.routeCallbacksFrozen = true
@@ -2285,7 +2285,7 @@ final class MonitorEngineScenarioTests: XCTestCase {
     func testFailureToTurnTheMicrophonesOwnMonitoringBackOnIsRetriedAndLoggedOnce() throws {
         let hardware = FakeAudioHardware(devices: [seirenPlayingThrough, fx, fxFeeder], clock: clock)
         hardware.recorders = [recorder(on: fx.id)]
-        let settings = Settings(try makeDefaults())
+        let settings = Settings(InMemoryDefaults())
         let engine = makeEngine(on: hardware, settings: settings)
         engine.setMode(.auto)
         XCTAssertEqual(engine.state, .running)
@@ -2481,20 +2481,6 @@ final class MonitorEngineScenarioTests: XCTestCase {
         hardware.calls.filter {
             if case .setPlayThrough = $0 { true } else { false }
         }
-    }
-
-    /// Settings stored in the test's own temporary directory; see `SettingsTests`.
-    private func makeDefaults() throws -> UserDefaults {
-        let directory = FileManager.default.temporaryDirectory
-            .appendingPathComponent("SeirenKitTests.MonitorEngineScenarioTests.\(UUID().uuidString)")
-        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-        let suiteName = directory.appendingPathComponent("defaults").path
-        let defaults = try XCTUnwrap(UserDefaults(suiteName: suiteName))
-        addTeardownBlock {
-            UserDefaults(suiteName: suiteName)?.removePersistentDomain(forName: suiteName)
-            try FileManager.default.removeItem(at: directory)
-        }
-        return defaults
     }
 
     /// Runs the route IOProc on one buffer of 0.5, with one output buffer per

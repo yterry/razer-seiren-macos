@@ -6,7 +6,7 @@ import XCTest
 
 /// The status line at the top of the menu and the top-level items that
 /// depend on the engine's state. Every app here runs on `FakeAudioHardware`
-/// with a temporary preferences suite, a fixed login item status and fixed
+/// with settings kept in memory, a fixed login item status and fixed
 /// host facts.
 @MainActor
 final class StatusMenuTests: XCTestCase {
@@ -115,8 +115,8 @@ final class StatusMenuTests: XCTestCase {
     private let streamMix = FakeMixerHardware.Device(id: 30, uid: MonitorEngine.streamMixDeviceUID,
                                                      name: "Seiren Stream Mix", inputStreams: 1, outputStreams: 1)
 
-    /// `preferences` are in the suite before the app's `Settings` reads it.
-    /// `savedSettings` is another app's suite, for a relaunch with what that app saved.
+    /// `preferences` are saved before the app's `Settings` reads them.
+    /// `savedSettings` are another app's settings, for a relaunch with what that app saved.
     /// The mixer has its own hardware; without `mixerDevices` it has only Seiren Stream Mix.
     private func makeApp(devices: [Device], mixerDevices: [FakeMixerHardware.Device]? = nil,
                          hostFacts: HostFacts = .fixed(installed: "3.0.0"),
@@ -124,11 +124,7 @@ final class StatusMenuTests: XCTestCase {
                          microphoneAccess: MonitorEngine.MicrophoneAccess = .granted,
                          configure: (FakeAudioHardware) -> Void = { _ in },
                          makeUpdateChecker: (Settings) -> UpdateChecker? = { _ in nil }) throws -> Rig {
-        let directory = FileManager.default.temporaryDirectory
-            .appendingPathComponent("SeirenMacTests.StatusMenuTests.\(UUID().uuidString)")
-        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-        let suiteName = directory.appendingPathComponent("defaults").path
-        let defaults = try savedSettings ?? XCTUnwrap(UserDefaults(suiteName: suiteName))
+        let defaults = savedSettings ?? InMemoryDefaults()
         for (key, value) in preferences { defaults.set(value, forKey: key) }
         let clock = FakeClock()
         let audio = FakeAudioHardware(devices: devices, clock: clock)
@@ -148,8 +144,6 @@ final class StatusMenuTests: XCTestCase {
             engine.setNoiseSuppression(.off)
             engine.shutdown()
             mixer.shutdown()
-            UserDefaults(suiteName: suiteName)?.removePersistentDomain(forName: suiteName)
-            try FileManager.default.removeItem(at: directory)
         }
         return Rig(app: app, audio: audio, defaults: defaults)
     }

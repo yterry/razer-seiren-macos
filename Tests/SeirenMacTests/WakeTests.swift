@@ -4,7 +4,7 @@ import XCTest
 @testable import seiren_mac
 
 /// What the app does to the engine and the Stream Mixer when the Mac wakes.
-/// Each app runs on fake hardware with a temporary preferences suite. The clock
+/// Each app runs on fake hardware with settings kept in memory. The clock
 /// moves only when a test advances it.
 @MainActor
 final class WakeTests: XCTestCase {
@@ -54,11 +54,7 @@ final class WakeTests: XCTestCase {
     /// An app in Off with the Stream Mixer off, while another app records
     /// Seiren Stream Mix.
     private func makeApp(devices: [Device]) throws -> Rig {
-        let directory = FileManager.default.temporaryDirectory
-            .appendingPathComponent("SeirenMacTests.WakeTests.\(UUID().uuidString)")
-        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-        let suiteName = directory.appendingPathComponent("defaults").path
-        let defaults = try XCTUnwrap(UserDefaults(suiteName: suiteName))
+        let defaults = InMemoryDefaults()
         let clock = FakeClock()
         let audio = FakeAudioHardware(devices: devices, clock: clock)
         let mixerHardware = FakeMixerHardware(devices: [
@@ -79,8 +75,6 @@ final class WakeTests: XCTestCase {
         addTeardownBlock { @MainActor in
             engine.shutdown()
             mixer.shutdown()
-            UserDefaults(suiteName: suiteName)?.removePersistentDomain(forName: suiteName)
-            try FileManager.default.removeItem(at: directory)
         }
         return Rig(app: app, audio: audio, mixerHardware: mixerHardware, clock: clock)
     }

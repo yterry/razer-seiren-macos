@@ -5,8 +5,8 @@ import XCTest
 @testable import seiren_mac
 
 /// What the Stream Mixer submenu keeps and what it replaces when the mixer
-/// changes while the menu is open. Each app runs on fake hardware with a
-/// temporary preferences suite.
+/// changes while the menu is open. Each app runs on fake hardware with
+/// settings kept in memory.
 @MainActor
 final class MixerMenuTests: XCTestCase {
     private struct App: MixerAppCandidate {
@@ -45,11 +45,7 @@ final class MixerMenuTests: XCTestCase {
     /// An app with the menu open, the mixer on, and an app that can record
     /// Seiren Stream Mix but does not yet.
     private func makeApp(mode: MonitorEngine.Mode = .always) async throws -> Rig {
-        let directory = FileManager.default.temporaryDirectory
-            .appendingPathComponent("SeirenMacTests.MixerMenuTests.\(UUID().uuidString)")
-        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-        let suiteName = directory.appendingPathComponent("defaults").path
-        let defaults = try XCTUnwrap(UserDefaults(suiteName: suiteName))
+        let defaults = InMemoryDefaults()
         let clock = FakeClock()
         let hardware = FakeMixerHardware(devices: [
             .init(id: 20, uid: MonitorEngine.fxDeviceUID, name: "Seiren FX", inputStreams: 1),
@@ -70,8 +66,6 @@ final class MixerMenuTests: XCTestCase {
         addTeardownBlock { @MainActor in
             engine.shutdown()
             mixer.shutdown()
-            UserDefaults(suiteName: suiteName)?.removePersistentDomain(forName: suiteName)
-            try FileManager.default.removeItem(at: directory)
         }
         mixer.delegate = app
         app.applyMode(mode)
