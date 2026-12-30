@@ -25,14 +25,18 @@ extension AppDelegate {
     }
 
     /// One entry per app, however many of its processes record, by name and
-    /// with unnamed apps last. System processes that are not apps are left out.
+    /// with unnamed apps last. Other system processes that are not apps are left out.
     static func recordingApps(_ recorders: [MonitorEngine.Recorder]) -> [RecordingApp] {
         var apps: [String: RecordingApp] = [:]
         for recorder in recorders {
             let bundlePath = recorder.executablePath.flatMap(outermostApp)
             // WebKit records for Safari and other apps, and does not say for which.
             let isWebKit = recorder.bundleID == "com.apple.WebKit.GPU"
-            if bundlePath == nil, !isWebKit, let path = recorder.executablePath, isSystemPath(path) { continue }
+            // FaceTime is thought to record its calls in avconferenced; not yet confirmed with a real call.
+            let isCallDaemon = recorder.executablePath == "/usr/libexec/avconferenced"
+            if bundlePath == nil, !isWebKit, !isCallDaemon, let path = recorder.executablePath, isSystemPath(path) {
+                continue
+            }
             let id = bundlePath ?? "pid \(recorder.pid)"
             var app = apps[id] ?? RecordingApp(id: id, name: bundlePath.map(finderName),
                                                recordsSeiren: false, recordsFX: false)

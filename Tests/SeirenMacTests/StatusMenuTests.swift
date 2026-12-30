@@ -642,11 +642,20 @@ final class StatusMenuTests: XCTestCase {
         XCTAssertEqual(wrongMicrophoneLines(rig.app),
                        ["Zoom and 1 other record the Seiren directly, without your voice settings"])
 
-        // A system process that is not an app gives no line, but WebKit records for one.
-        for path in ["/usr/libexec/avconferenced", "/System/Library/PrivateFrameworks/CoreSpeech.framework/corespeechd"] {
-            record([(path, [seiren.id])], on: rig.audio)
-            XCTAssertEqual(wrongMicrophoneLines(rig.app), [], path)
-        }
+        // A system process that is not an app gives no line, but WebKit and avconferenced record for one.
+        let corespeechd = "/System/Library/PrivateFrameworks/CoreSpeech.framework/corespeechd"
+        record([(corespeechd, [seiren.id])], on: rig.audio)
+        XCTAssertEqual(wrongMicrophoneLines(rig.app), [])
+        record([("/usr/libexec/avconferenced", [seiren.id])], on: rig.audio)
+        XCTAssertEqual(wrongMicrophoneLines(rig.app), [unnamed])
+        record([("/usr/libexec/avconferenced", [seiren.id]), (corespeechd, [seiren.id]),
+                (appPath("Zoom"), [seiren.id])], on: rig.audio)
+        XCTAssertEqual(wrongMicrophoneLines(rig.app),
+                       ["Zoom and 1 other record the Seiren directly, without your voice settings"])
+        record([("/usr/libexec/avconferenced", [fx.id])], on: rig.audio)
+        rig.app.applyMode(.off)
+        XCTAssertEqual(wrongMicrophoneLines(rig.app),
+                       ["An app records Seiren FX, which is silent while the mode is Off"])
         record([("/System/Library/Frameworks/WebKit.framework/GPU", [seiren.id])], on: rig.audio,
                bundleID: "com.apple.WebKit.GPU")
         XCTAssertEqual(wrongMicrophoneLines(rig.app), [unnamed])
