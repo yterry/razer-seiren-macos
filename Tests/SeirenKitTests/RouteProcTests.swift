@@ -199,7 +199,7 @@ final class RouteProcTests: XCTestCase {
         let clock = FakeClock()
         let engine = MonitorEngine(hardware: FakeAudioHardware(clock: clock), clock: clock)
         defer { engine.shutdown() }
-        _ = engine.takeInputClipped()
+        _ = engine.takeMeterReading().inputClipped
         _ = engine.takeBroadcastPeak()
         gMonitorOutBuffers = 0
         // Half gain keeps the processed FX output far below full scale, so
@@ -211,20 +211,52 @@ final class RouteProcTests: XCTestCase {
 
         mic[1] = 0.998
         XCTAssertEqual(run(inputs: inputs, outputs: outputs), noErr)
-        XCTAssertFalse(engine.takeInputClipped())
+        XCTAssertFalse(engine.takeMeterReading().inputClipped)
 
         mic[1] = -0.999
         XCTAssertEqual(run(inputs: inputs, outputs: outputs), noErr)
         mic[1] = 0.25
         XCTAssertEqual(run(inputs: inputs, outputs: outputs), noErr)
         XCTAssertLessThan(engine.takeBroadcastPeak(), 0.5)
-        XCTAssertTrue(engine.takeInputClipped())
-        XCTAssertFalse(engine.takeInputClipped())
+        XCTAssertTrue(engine.takeMeterReading().inputClipped)
+        XCTAssertFalse(engine.takeMeterReading().inputClipped)
 
         mic[1] = 0.999
         XCTAssertEqual(run(inputs: inputs, outputs: outputs), noErr)
-        XCTAssertTrue(engine.takeInputClipped())
+        XCTAssertTrue(engine.takeMeterReading().inputClipped)
         XCTAssertGreaterThanOrEqual(engine.routeDiagnostics.inputPeak, 0.999)
+    }
+
+    func testDirectMonitoringMetersTheMicrophoneBeforeTheVolumeAndResetsBetweenReads() {
+        let clock = FakeClock()
+        let engine = MonitorEngine(hardware: FakeAudioHardware(clock: clock), clock: clock)
+        defer { engine.shutdown() }
+        let level = engine.level
+        defer { engine.level = level }
+        _ = engine.takeMeterReading()
+        seiren_route_reset_diagnostics()
+        let inputs = bufferList(count: 1, frames: 4, fill: 0.25)
+        let mic = inputs[0].mData!.assumingMemoryBound(to: Float.self)
+        let outputs = bufferList(count: 1, frames: 4, fill: 0)
+
+        for volume: Float in [1, 0] {
+            engine.level = volume
+            mic[2] = -0.5
+            XCTAssertEqual(runDirectMonitor(inputs: inputs, outputs: outputs), noErr)
+            mic[2] = 0.25
+            XCTAssertEqual(runDirectMonitor(inputs: inputs, outputs: outputs), noErr)
+
+            let reading = engine.takeMeterReading()
+            XCTAssertEqual(reading.peak, 0.5, "volume \(volume)")
+            XCTAssertFalse(reading.inputClipped, "volume \(volume)")
+            XCTAssertEqual(engine.takeMeterReading().peak, 0, "volume \(volume)")
+            XCTAssertEqual(engine.routeDiagnostics.inputPeak, 0.5, "reading the meter keeps the maximum")
+        }
+
+        mic[2] = -0.999
+        XCTAssertEqual(runDirectMonitor(inputs: inputs, outputs: outputs), noErr)
+        XCTAssertTrue(engine.takeMeterReading().inputClipped)
+        XCTAssertFalse(engine.takeMeterReading().inputClipped)
     }
 
     func testBroadcastPeakIsSilentWhileTheGateIsClosed() {

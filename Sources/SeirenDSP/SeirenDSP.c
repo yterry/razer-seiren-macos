@@ -89,17 +89,18 @@ static int g_eq_sections = 0;
 // during silence.
 #define SEIREN_DENORMAL_EPS 1.0e-20f
 
-// Raises `stored` to `value` if `value` is larger. The two meter peaks and the
-// Stream Mixer's peaks have one writer, the IOProc that owns them. The route's
-// input peak has two while direct monitoring hands over to Seiren FX, because
-// `monitorIOProc` and `routeIOProc` then both run and both record it. A load
-// and a separate store could let one writer overwrite the other's larger
-// value, so a failed compare-and-exchange reloads the stored value and tries
-// again until the stored value is not lower. A reader that lowers a peak (the
-// meter exchanging it for zero, or a diagnostics reset) also makes the exchange
-// fail, and the retry stores the new peak for the next reading. A NaN is never
-// larger, so it is never stored. No lock, allocation or system call: on the
-// audio thread a retry happens only when another writer changed the value.
+// Raises `stored` to `value` if `value` is larger. The broadcast peak and the
+// Stream Mixer's peaks have one writer, the IOProc that owns them. The meter's
+// and the route's input peaks have two while direct monitoring hands over to
+// Seiren FX, because `monitorIOProc` and `routeIOProc` then both run and both
+// record them. A load and a separate store could let one writer overwrite the
+// other's larger value, so a failed compare-and-exchange reloads the stored
+// value and tries again until the stored value is not lower. A reader that
+// lowers a peak (the meter exchanging it for zero, or a diagnostics reset) also
+// makes the exchange fail, and the retry stores the new peak for the next
+// reading. A NaN is never larger, so it is never stored. No lock, allocation or
+// system call: on the audio thread a retry happens only when another writer
+// changed the value.
 static void publish_peak(_Atomic(float) *stored, float value) {
     float current = atomic_load_explicit(stored, memory_order_relaxed);
     while (value > current

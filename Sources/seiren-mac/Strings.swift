@@ -145,6 +145,9 @@ enum Strings {
     static var meterLabel: String {
         NSLocalizedString("meter.label", bundle: .main, value: "Seiren FX input level", comment: "Accessibility label and tooltip for the processed voice meter")
     }
+    static var meterMicrophoneLabel: String {
+        NSLocalizedString("meter.microphoneLabel", bundle: .main, value: "Microphone level", comment: "Accessibility label and tooltip for the meter during direct monitoring")
+    }
     static var meterSilent: String {
         NSLocalizedString("meter.silent", bundle: .main, value: "Silence", comment: "Accessibility value when there is no signal")
     }

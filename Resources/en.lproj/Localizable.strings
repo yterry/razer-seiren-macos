@@ -118,6 +118,9 @@
 /* Accessibility label and tooltip for the processed voice meter */
 "meter.label" = "Seiren FX input level";
 
+/* Accessibility label and tooltip for the meter during direct monitoring */
+"meter.microphoneLabel" = "Microphone level";
+
 /* Accessibility value when there is no signal */
 "meter.silent" = "Silence";
 

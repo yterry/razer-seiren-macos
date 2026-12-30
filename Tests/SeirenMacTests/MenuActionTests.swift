@@ -1,5 +1,6 @@
 import AppKit
 import CoreAudio
+import SeirenDSP
 import XCTest
 @testable import SeirenKit
 @testable import seiren_mac
@@ -300,14 +301,55 @@ final class MenuActionTests: XCTestCase {
         XCTAssertEqual(rig.items[1].title, "Starts when an app records from Seiren FX")
     }
 
-    func testRunningThroughSeirenFXShowsTheLevelMeter() throws {
-        let rig = try makeApp(devices: [seiren, fx, fxFeeder])
-        try click(Strings.modeAlways, in: rig.items)
-        XCTAssertEqual(rig.engine.state, .running)
-        XCTAssertTrue(rig.engine.isRoutingThroughFX)
+    func testTheLevelMeterShowsTheMicrophoneWithoutSeirenFXAndTheProcessedVoiceWithIt() throws {
+        for (devices, label, level) in [([seiren], "Microphone level", "-6 dBFS"),
+                                        ([seiren, fx, fxFeeder], "Seiren FX input level", "-12 dBFS")] {
+            let rig = try makeApp(devices: devices)
+            XCTAssertNil(rig.items[1].view, "no meter in Off")
+            XCTAssertTrue(rig.items[1].isHidden)
 
-        XCTAssertTrue(rig.items[1].view is LevelMeterView)
-        XCTAssertFalse(rig.items[1].isHidden)
+            try click(Strings.modeAuto, in: rig.items)
+            XCTAssertEqual(rig.engine.state, .waiting)
+            XCTAssertNil(rig.items[1].view, "no meter while waiting")
+
+            try click(Strings.modeAlways, in: rig.items)
+            XCTAssertEqual(rig.engine.state, .running)
+            XCTAssertEqual(rig.engine.isRoutingThroughFX, devices.count > 1)
+            XCTAssertFalse(rig.items[1].isHidden)
+            let meter = try XCTUnwrap(rig.items[1].view as? LevelMeterView, label)
+            XCTAssertEqual(meter.accessibilityLabel(), label)
+            XCTAssertEqual(meter.toolTip, label)
+
+            rig.app.menuWillOpen(rig.app.statusMenu)
+            defer { rig.app.menuDidClose(rig.app.statusMenu) }
+            seiren_dsp_record_input_peak(0.5)
+            seiren_dsp_record_broadcast_peak(0.25)
+            meter.sample()
+            XCTAssertEqual(meter.accessibilityValueDescription(), level)
+        }
+    }
+
+    func testTheOpenMenuKeepsTheMeterWithoutTheLastLevelWhenTheRouteChanges() throws {
+        let rig = try makeApp(devices: [seiren])
+        try click(Strings.modeAlways, in: rig.items)
+        rig.app.menuWillOpen(rig.app.statusMenu)
+        defer { rig.app.menuDidClose(rig.app.statusMenu) }
+        let meter = try XCTUnwrap(rig.items[1].view as? LevelMeterView)
+        seiren_dsp_record_input_peak(1)
+        meter.sample()
+        XCTAssertEqual(meter.accessibilityValueDescription(), "0 dBFS, clipped")
+
+        rig.audio.devices += [fx, fxFeeder]
+        rig.audio.fireDevicesChanged()
+        XCTAssertTrue(rig.engine.isRoutingThroughFX)
+        rig.app.rebuildMenu()
+
+        XCTAssertTrue(rig.items[1].view === meter)
+        XCTAssertEqual(meter.accessibilityLabel(), "Seiren FX input level")
+        XCTAssertEqual(meter.accessibilityValueDescription(), "Silence")
+        seiren_dsp_record_broadcast_peak(0.25)
+        meter.sample()
+        XCTAssertEqual(meter.accessibilityValueDescription(), "-12 dBFS")
     }
 
     // MARK: Try Again
