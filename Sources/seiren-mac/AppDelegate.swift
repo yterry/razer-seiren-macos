@@ -19,6 +19,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, MonitorEngineDelegate,
     /// Tests read the items `populateStatusMenu()` puts here.
     let statusMenu = NSMenu()
     private var statusMenuIsOpen = false
+    /// The items from `driverItems` that the menu shows, and where they start.
+    private var shownDriverItems: [NSMenuItem] = []
+    private var driverItemsIndex = 0
     private let statusLineItem = AppDelegate.disabledItem("")
     private let levelMeterItem = AppDelegate.disabledItem("")
     private lazy var levelMeter = LevelMeterView(read: engine.takeMeterReading)
@@ -288,11 +291,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, MonitorEngineDelegate,
 
     // MARK: - Menu construction
 
-    /// The menu on screen keeps its items; `menuNeedsUpdate` populates it
-    /// again before the next display.
+    /// The menu on screen keeps its items, except the status and Seiren FX
+    /// rows; `menuNeedsUpdate` populates it again before the next display.
     func rebuildMenu() {
         if statusMenuIsOpen {
             updateStatusRows()
+            updateDriverItems()
         } else {
             populateStatusMenu()
         }
@@ -316,6 +320,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate, MonitorEngineDelegate,
         levelMeterItem.view = live ? levelMeter : nil
         levelMeterItem.isHidden = !live && note.isEmpty
         levelMeter.setSampling(statusMenuIsOpen && live)
+    }
+
+    /// A microphone or Seiren FX can come or go while the menu is on screen.
+    /// Rows that are still right stay, because one of them can be highlighted.
+    private func updateDriverItems() {
+        let items = driverItems()
+        guard items.map(\.title) != shownDriverItems.map(\.title) else { return }
+        for item in shownDriverItems { statusMenu.removeItem(item) }
+        shownDriverItems = items
+        for (offset, item) in items.enumerated() { statusMenu.insertItem(item, at: driverItemsIndex + offset) }
     }
 
     func populateStatusMenu() {
@@ -352,7 +366,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, MonitorEngineDelegate,
             open.target = self
             menu.addItem(open)
         }
-        if engine.state == .needsFX { addNeedsFXItems(to: menu) } else { addDriverUpdateItems(to: menu) }
+        driverItemsIndex = menu.numberOfItems
+        shownDriverItems = []
+        updateDriverItems()
         let failureCode: OSStatus?
         if case .failed(let code) = engine.state { failureCode = code } else { failureCode = engine.fxRouteFailure }
         if let code = failureCode {

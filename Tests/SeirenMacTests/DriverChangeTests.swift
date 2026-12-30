@@ -60,7 +60,7 @@ final class DriverChangeTests: XCTestCase {
             case .install: (drivers, hostFacts) = ([], .fixed(bundled: "3.0.1"))
             case .update: (drivers, hostFacts) = ([fx, fxFeeder], .fixed(bundled: "3.0.1", installed: "3.0.0"))
             case .reinstall: (drivers, hostFacts) = ([oldFX], .fixed(bundled: "3.0.1", installed: "2.0.0"))
-            case .uninstall: (drivers, hostFacts) = ([fx, fxFeeder], .fixed(installed: "3.0.0"))
+            case .uninstall: (drivers, hostFacts) = ([fx, fxFeeder], .fixed(bundled: "3.0.0", installed: "3.0.0"))
             }
             audio = FakeAudioHardware(devices: [seiren] + drivers, clock: clock)
             app = AppDelegate(
@@ -92,6 +92,12 @@ final class DriverChangeTests: XCTestCase {
 
         private static func allItems(_ menu: NSMenu) -> [NSMenuItem] {
             menu.items.flatMap { [$0] + ($0.submenu.map(allItems) ?? []) }
+        }
+
+        /// The titles of the rows that offer Seiren FX at the top level.
+        var offerRows: [String] {
+            let titles = ["Equalizer and noise reduction need Seiren FX", "Install Seiren FX…", "Dismiss"]
+            return app.statusMenu.items.filter { !$0.isHidden && titles.contains($0.title) }.map(\.title)
         }
 
         /// Runs the driver item's action on its own target, as a click does.
@@ -249,6 +255,53 @@ final class DriverChangeTests: XCTestCase {
         XCTAssertEqual(rig.sleeps, [DriverInstaller.restartSettle])
         XCTAssertEqual(rig.alerts.map(\.messageText), ["Uninstall Seiren FX?"])
         assertMonitoringIsOn(rig, .uninstall)
+    }
+
+    // MARK: The offer at the top level
+
+    private let offerRows = ["Equalizer and noise reduction need Seiren FX", "Install Seiren FX…", "Dismiss"]
+
+    func testAFinishedInstallRemovesTheOffer() async throws {
+        let rig = try makeRig(.install)
+        XCTAssertEqual(rig.offerRows, offerRows)
+        rig.duringSleep = { [unowned rig] index in
+            XCTAssertEqual(rig.offerRows, self.offerRows)
+            let install = rig.app.statusMenu.items.first { $0.title == "Install Seiren FX…" }
+            XCTAssertEqual(install?.isEnabled, false, "the change is still in progress")
+            if index == 1 { rig.load([Self.fx, Self.fxFeeder]) }
+        }
+
+        try await rig.clickAndFinish()
+
+        XCTAssertEqual(rig.sleeps.count, 2)
+        XCTAssertEqual(rig.offerRows, [])
+    }
+
+    func testAnInstallThatIsCancelledOrFailsKeepsTheOffer() async throws {
+        for (confirmation, result) in [(NSApplication.ModalResponse.alertSecondButtonReturn, DriverInstaller.Result.ok),
+                                       (.alertFirstButtonReturn, .cancelled),
+                                       (.alertFirstButtonReturn, .failed("mv: Permission denied"))] {
+            let rig = try makeRig(.install, confirmation: confirmation, result: result)
+
+            try await rig.clickAndFinish()
+
+            rig.app.populateStatusMenu()
+            XCTAssertEqual(rig.offerRows, offerRows, "\(result)")
+        }
+    }
+
+    func testOnlyAFinishedUninstallDismissesTheOffer() async throws {
+        for (result, expected) in [(DriverInstaller.Result.ok, []), (.cancelled, offerRows),
+                                   (.failed("rm: Permission denied"), offerRows)] {
+            let rig = try makeRig(.uninstall, result: result)
+            XCTAssertEqual(rig.offerRows, [], "Seiren FX is loaded")
+
+            try await rig.clickAndFinish()
+            rig.load([])
+            rig.app.populateStatusMenu()
+
+            XCTAssertEqual(rig.offerRows, expected, "\(result)")
+        }
     }
 
     func testASecondClickDuringTheWaitIsIgnored() async throws {

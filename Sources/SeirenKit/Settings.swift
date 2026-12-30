@@ -29,6 +29,7 @@ public final class Settings {
         static let firstRunDone  = "firstRun.done"      // Bool
         static let updateCheck   = "updates.checkEnabled" // Bool
         static let crashSeenAt   = "crashReport.seenAt" // Date
+        static let fxOfferGone   = "driver.offerDismissed" // Bool
     }
 
     /// Bump when adding a migration. v1 = mode strings; v2 = EQ keys;
@@ -110,6 +111,15 @@ public final class Settings {
     public var crashReportSeenAt: Date? {
         get { defaults.object(forKey: Key.crashSeenAt) as? Date }
         set { defaults.set(newValue, forKey: Key.crashSeenAt) }
+    }
+
+    // MARK: Seiren FX
+
+    /// Whether the user dismissed the top-level offer to install Seiren FX or
+    /// uninstalled it from the menu. Absence reads as false.
+    public var driverOfferDismissed: Bool {
+        get { defaults.bool(forKey: Key.fxOfferGone) }
+        set { defaults.set(newValue, forKey: Key.fxOfferGone) }
     }
 
     // MARK: Monitoring

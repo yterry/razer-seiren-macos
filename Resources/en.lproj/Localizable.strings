@@ -421,6 +421,12 @@
 /* Menu line */
 "driver.updateAvailable" = "A newer Seiren FX comes with this app";
 
+/* Menu line above the item that installs Seiren FX */
+"driver.offer" = "Equalizer and noise reduction need Seiren FX";
+
+/* Menu item that hides the offer to install Seiren FX for good */
+"driver.offer.dismiss" = "Dismiss";
+
 /* Driver action, used in the menu item, dialog title and button */
 "driver.verb.install" = "Install";
 
