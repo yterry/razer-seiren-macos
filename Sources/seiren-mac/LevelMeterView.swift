@@ -1,37 +1,41 @@
 import AppKit
 
-/// Peak level of the processed voice sent to Seiren FX. The bar spans -60 to
-/// 0 dBFS. A separate mark holds for two seconds after the raw microphone
-/// input reaches full scale.
+/// Peak level of the processed voice sent to Seiren FX or, during direct
+/// monitoring, of the raw microphone. The bar spans -60 to 0 dBFS. A separate
+/// mark holds for two seconds after the raw microphone input reaches full scale.
 @MainActor
 final class LevelMeterView: NSView {
-    private let readPeak: @MainActor () -> Float
-    private let readClip: @MainActor () -> Bool
+    private let read: @MainActor () -> (peak: Float, inputClipped: Bool)
     private var timer: Timer?
     private var peak: Float = 0
     private var clipUntil: TimeInterval = 0
     private var clipped = false
 
-    init(readPeak: @escaping @MainActor () -> Float, readClip: @escaping @MainActor () -> Bool) {
-        self.readPeak = readPeak
-        self.readClip = readClip
+    init(read: @escaping @MainActor () -> (peak: Float, inputClipped: Bool)) {
+        self.read = read
         super.init(frame: NSRect(x: 0, y: 0, width: 240, height: 14))
         autoresizingMask = [.width]
         setAccessibilityElement(true)
         setAccessibilityRole(.levelIndicator)
-        setAccessibilityLabel(Strings.meterLabel)
         setAccessibilityMinValue(0)
         setAccessibilityMaxValue(1)
-        toolTip = Strings.meterLabel
     }
 
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
 
+    /// Names what the bar measures. A new name means that the route changed, so
+    /// the last level and clip mark go.
+    func setLabel(_ label: String) {
+        guard label != toolTip else { return }
+        setAccessibilityLabel(label)
+        toolTip = label
+        clear()
+    }
+
     func setSampling(_ active: Bool) {
         guard active != (timer != nil) else { return }
         if active {
-            _ = readPeak()   // Discard audio from before the menu opened.
-            _ = readClip()
+            _ = read()   // Discard audio from before the menu opened.
             let timer = Timer(timeInterval: 0.05, target: self, selector: #selector(sample(_:)),
                               userInfo: nil, repeats: true)
             RunLoop.main.add(timer, forMode: .common)
@@ -39,13 +43,19 @@ final class LevelMeterView: NSView {
         } else {
             timer?.invalidate()
             timer = nil
-            clipUntil = 0
-            update(peak: 0, inputClipped: false, at: 0)
+            clear()
         }
     }
 
-    @objc private func sample(_ timer: Timer) {
-        update(peak: readPeak(), inputClipped: readClip(), at: ProcessInfo.processInfo.systemUptime)
+    private func clear() {
+        clipUntil = 0
+        update(peak: 0, inputClipped: false, at: 0)
+    }
+
+    /// Called by the timer. Tests call it themselves instead of waiting.
+    @objc func sample(_ timer: Timer? = nil) {
+        let reading = read()
+        update(peak: reading.peak, inputClipped: reading.inputClipped, at: ProcessInfo.processInfo.systemUptime)
     }
 
     func update(peak: Float, inputClipped: Bool, at now: TimeInterval) {

@@ -8,7 +8,8 @@ import XCTest
 @MainActor
 final class MenuAccessibilityTests: XCTestCase {
     func testMeterDescribesSpeechAndHoldsTheMostRecentClipForTwoSeconds() {
-        let meter = LevelMeterView(readPeak: { 0 }, readClip: { false })
+        let meter = LevelMeterView(read: { (0, false) })
+        meter.setLabel(Strings.meterLabel)
         XCTAssertTrue(meter.isAccessibilityElement())
         XCTAssertEqual(meter.accessibilityRole(), .levelIndicator)
         XCTAssertEqual(meter.accessibilityLabel(), "Seiren FX input level")

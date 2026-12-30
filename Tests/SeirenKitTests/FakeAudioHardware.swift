@@ -62,6 +62,8 @@ final class FakeAudioHardware: AudioHardware {
     var nextCreationWithoutID: OSStatus?
     /// Results for the next IOProc starts, in order. Once it is empty, starts succeed.
     var startResults: [OSStatus] = []
+    /// Runs after each IOProc start that succeeds.
+    var onStartIOProc: () -> Void = {}
     /// Results for the next IOProc stream-usage changes, in order. Once it is
     /// empty, they succeed.
     var streamUsageResults: [OSStatus] = []
@@ -293,7 +295,10 @@ final class FakeAudioHardware: AudioHardware {
         let started = ioProc(proc, on: device)
         calls.append(.startIOProc(started))
         let status = startResults.isEmpty ? noErr : startResults.removeFirst()
-        if status == noErr { runningIOProcs.insert(started) }
+        if status == noErr {
+            runningIOProcs.insert(started)
+            onStartIOProc()
+        }
         return status
     }
 

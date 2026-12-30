@@ -114,6 +114,7 @@ nonisolated(unsafe) let monitorIOProc: AudioDeviceIOProc = {
         pf += 1
     }
     seiren_route_record_input_level(peak)
+    seiren_dsp_record_input_peak(peak)
 
     for bi in 0..<outBL.count {
         let out = outBL[bi]
@@ -387,9 +388,15 @@ public final class MonitorEngine {
     /// Largest magnitude sent to Seiren FX since the previous read.
     public func takeBroadcastPeak() -> Float { seiren_dsp_take_broadcast_peak() }
 
-    /// True when the raw microphone input reached full scale since the
-    /// previous read, before the gate, EQ and limiter.
-    public func takeInputClipped() -> Bool { seiren_dsp_take_input_peak() >= 0.999 }
+    /// What the level bar shows for the time since the previous read: the
+    /// voice sent to Seiren FX or, during direct monitoring, the raw microphone
+    /// before the monitor volume. `inputClipped` is true when the raw
+    /// microphone reached full scale on either route.
+    public func takeMeterReading() -> (peak: Float, inputClipped: Bool) {
+        let input = seiren_dsp_take_input_peak()
+        let broadcast = takeBroadcastPeak()
+        return (isRoutingThroughFX ? broadcast : input, input >= 0.999)
+    }
 
     public var routeDiagnostics: RouteDiagnostics {
         RouteDiagnostics(callbacks: Int(seiren_route_callbacks()),
@@ -1244,6 +1251,7 @@ public final class MonitorEngine {
             }
             hardware.stopIOProc(directProc, on: directDevice)
             hardware.destroyIOProc(directProc, on: directDevice)
+            _ = takeMeterReading()   // The direct IOProc recorded peaks until it stopped.
             clearStartFailure()
             fxRouteFailure = nil
             EventLog.shared.log(category: .route, message: "fx route recovered")
@@ -1832,8 +1840,7 @@ public final class MonitorEngine {
     /// Zero the RT counters so `routeDiagnostics` describes the route that is
     /// about to start. Main thread, before `AudioDeviceStart`.
     private func resetDiagnostics() {
-        _ = takeBroadcastPeak()
-        _ = takeInputClipped()
+        _ = takeMeterReading()
         seiren_route_reset_diagnostics()
     }
 

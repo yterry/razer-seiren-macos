@@ -690,6 +690,32 @@ final class MonitorEngineScenarioTests: XCTestCase {
         assertShutdownLeavesNothing(engine, hardware)
     }
 
+    func testAChangeOfRouteClearsTheMeterOfTheRouteThatEnded() {
+        let hardware = FakeAudioHardware(devices: [seiren, fx, fxFeeder], clock: clock)
+        hardware.startResults = [kAudioHardwareUnspecifiedError]
+        let engine = makeEngine(on: hardware, microphoneAccess: { .granted })
+        engine.setMode(.always)
+        XCTAssertFalse(engine.isRoutingThroughFX)
+
+        // The direct IOProc still records while the Seiren FX route starts.
+        hardware.onStartIOProc = { seiren_dsp_record_input_peak(1) }
+        clock.advance(by: 5)
+        XCTAssertTrue(engine.isRoutingThroughFX)
+        XCTAssertFalse(engine.takeMeterReading().inputClipped)
+        hardware.onStartIOProc = {}
+
+        seiren_dsp_record_broadcast_peak(0.5)
+        seiren_dsp_record_input_peak(1)
+        unplug(fx, from: hardware)
+        XCTAssertEqual(engine.state, .running)
+        XCTAssertFalse(engine.isRoutingThroughFX)
+        let direct = engine.takeMeterReading()
+        XCTAssertEqual(direct.peak, 0)
+        XCTAssertFalse(direct.inputClipped)
+
+        assertShutdownLeavesNothing(engine, hardware)
+    }
+
     func testRepeatedSeirenFXStartFailuresBackOffAndKeepDirectMonitoring() throws {
         let hardware = FakeAudioHardware(devices: [seiren, fx, fxFeeder], clock: clock)
         let failure = kAudioHardwareUnspecifiedError

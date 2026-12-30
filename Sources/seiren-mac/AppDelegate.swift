@@ -21,8 +21,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, MonitorEngineDelegate,
     private var statusMenuIsOpen = false
     private let statusLineItem = AppDelegate.disabledItem("")
     private let levelMeterItem = AppDelegate.disabledItem("")
-    private lazy var levelMeter = LevelMeterView(readPeak: engine.takeBroadcastPeak,
-                                                  readClip: engine.takeInputClipped)
+    private lazy var levelMeter = LevelMeterView(read: engine.takeMeterReading)
     /// While true, mode and mixer choices are only saved; the engines get
     /// them when the driver change ends.
     var driverChangeInProgress = false
@@ -302,7 +301,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, MonitorEngineDelegate,
     /// Auto can start or stop broadcasting while this same menu is on screen.
     private func updateStatusRows() {
         statusLineItem.title = statusLine()
-        let live = engine.state == .running && engine.isRoutingThroughFX
+        let live = engine.state == .running
         var note = ""
         if engine.state == .waiting, let source = engine.activeSource {
             if !source.isSeiren {
@@ -313,6 +312,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, MonitorEngineDelegate,
             }
         }
         levelMeterItem.title = note
+        if live { levelMeter.setLabel(engine.isRoutingThroughFX ? Strings.meterLabel : Strings.meterMicrophoneLabel) }
         levelMeterItem.view = live ? levelMeter : nil
         levelMeterItem.isHidden = !live && note.isEmpty
         levelMeter.setSampling(statusMenuIsOpen && live)
