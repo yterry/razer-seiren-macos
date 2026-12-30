@@ -73,6 +73,27 @@
 /* Menu line */
 "menu.fxRouteFailed" = "Seiren FX couldn't start - apps using it hear silence";
 
+/* Menu line; %@ is an app name */
+"menu.recordsSeiren" = "%@ records the Seiren directly, without your voice settings";
+
+/* Menu line; %@ is an app name, and one more app does the same */
+"menu.twoRecordSeiren" = "%@ and 1 other record the Seiren directly, without your voice settings";
+
+/* Menu line; %1$@ is an app name, %2$ld how many more apps do the same, at least 2 */
+"menu.severalRecordSeiren" = "%1$@ and %2$ld others record the Seiren directly, without your voice settings";
+
+/* Menu line; %@ is an app name */
+"menu.recordsFXWhileOff" = "%@ records Seiren FX, which is silent while the mode is Off";
+
+/* Menu line; %@ is an app name, and one more app does the same */
+"menu.twoRecordFXWhileOff" = "%@ and 1 other record Seiren FX, which is silent while the mode is Off";
+
+/* Menu line; %1$@ is an app name, %2$ld how many more apps do the same, at least 2 */
+"menu.severalRecordFXWhileOff" = "%1$@ and %2$ld others record Seiren FX, which is silent while the mode is Off";
+
+/* Stands in for the app name at the start of a menu line when the name is not known */
+"menu.unnamedApp" = "An app";
+
 /* Menu line */
 "menu.waitingForFXRecording" = "Starts when an app records from Seiren FX";
 

@@ -56,6 +56,10 @@ final class FakeAudioHardware: AudioHardware {
     var recordingProcessesSupported = true
     /// Other apps recording right now.
     var recorders: [AudioDevices.RecordingProcess] = []
+    /// The executables of the apps in `recorders`, by process ID.
+    var executablePaths: [pid_t: String] = [:]
+    /// How often the engine asked which processes record.
+    private(set) var recorderQueries = 0
     /// What this process records from, or nil when it records nothing.
     var ownInputs: [AudioObjectID]?
     /// When set, the next IOProc creation returns this status and no ID, even for noErr.
@@ -214,10 +218,14 @@ final class FakeAudioHardware: AudioHardware {
 
     // MARK: Recording processes
 
-    func recordingProcesses(fromAny devices: Set<AudioObjectID>) -> [AudioDevices.RecordingProcess]? {
+    func recordingProcesses(fromAny devices: Set<AudioObjectID>,
+                            loggingAny logged: Set<AudioObjectID>) -> [AudioDevices.RecordingProcess]? {
+        recorderQueries += 1
         guard recordingProcessesSupported else { return nil }
         return recorders.filter { !devices.isDisjoint(with: $0.inputDeviceIDs) }
     }
+
+    func executablePath(_ pid: pid_t) -> String? { executablePaths[pid] }
 
     func ownInputDeviceIDs() -> [AudioObjectID]? { ownInputs }
 

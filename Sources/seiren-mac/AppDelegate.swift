@@ -22,6 +22,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, MonitorEngineDelegate,
     /// The items from `driverItems` that the menu shows, and where they start.
     private var shownDriverItems: [NSMenuItem] = []
     private var driverItemsIndex = 0
+    /// The lines from `wrongMicrophoneLines` that the menu shows, below the level bar.
+    private var shownWrongMicrophoneItems: [NSMenuItem] = []
     private let statusLineItem = AppDelegate.disabledItem("")
     private let levelMeterItem = AppDelegate.disabledItem("")
     private lazy var levelMeter = LevelMeterView(read: engine.takeMeterReading)
@@ -230,6 +232,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, MonitorEngineDelegate,
     func menuWillOpen(_ menu: NSMenu) {
         if menu === statusMenu {
             statusMenuIsOpen = true
+            engine.watchesRecorders = true
             updateStatusRows()
         }
     }
@@ -237,6 +240,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, MonitorEngineDelegate,
     func menuDidClose(_ menu: NSMenu) {
         if menu === statusMenu {
             statusMenuIsOpen = false
+            engine.watchesRecorders = false
             levelMeter.setSampling(false)
         }
     }
@@ -291,11 +295,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, MonitorEngineDelegate,
 
     // MARK: - Menu construction
 
-    /// The menu on screen keeps its items, except the status and Seiren FX
-    /// rows; `menuNeedsUpdate` populates it again before the next display.
+    /// The menu on screen keeps its items, except the status, wrong microphone
+    /// and Seiren FX rows; `menuNeedsUpdate` populates it again before the next display.
     func rebuildMenu() {
         if statusMenuIsOpen {
             updateStatusRows()
+            updateWrongMicrophoneItems()
             updateDriverItems()
         } else {
             populateStatusMenu()
@@ -320,6 +325,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate, MonitorEngineDelegate,
         levelMeterItem.view = live ? levelMeter : nil
         levelMeterItem.isHidden = !live && note.isEmpty
         levelMeter.setSampling(statusMenuIsOpen && live)
+    }
+
+    /// An app can start or stop recording while the menu is on screen.
+    private func updateWrongMicrophoneItems() {
+        let lines = wrongMicrophoneLines()
+        guard lines != shownWrongMicrophoneItems.map(\.title) else { return }
+        for item in shownWrongMicrophoneItems { statusMenu.removeItem(item) }
+        driverItemsIndex += lines.count - shownWrongMicrophoneItems.count
+        shownWrongMicrophoneItems = lines.map { disabledItem($0) }
+        let start = statusMenu.index(of: levelMeterItem) + 1
+        for (offset, item) in shownWrongMicrophoneItems.enumerated() { statusMenu.insertItem(item, at: start + offset) }
     }
 
     /// A microphone or Seiren FX can come or go while the menu is on screen.
@@ -353,6 +369,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, MonitorEngineDelegate,
         updateStatusRows()
         menu.addItem(statusLineItem)
         menu.addItem(levelMeterItem)
+        shownWrongMicrophoneItems = []
+        updateWrongMicrophoneItems()
         if engine.fxRouteFailure != nil {
             menu.addItem(disabledItem(Strings.fxRouteFailed))
         }

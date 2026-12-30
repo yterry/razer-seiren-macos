@@ -58,8 +58,11 @@ package protocol AudioHardware: AnyObject {
     // MARK: Recording processes
 
     var recordingProcessesSupported: Bool { get }
-    /// Nil when the per-process API is unavailable (before macOS 14).
-    func recordingProcesses(fromAny devices: Set<AudioObjectID>) -> [AudioDevices.RecordingProcess]?
+    /// Nil when the per-process API is unavailable (before macOS 14). Only
+    /// processes that record from one of `logged` reach the debug log.
+    func recordingProcesses(fromAny devices: Set<AudioObjectID>,
+                            loggingAny logged: Set<AudioObjectID>) -> [AudioDevices.RecordingProcess]?
+    func executablePath(_ pid: pid_t) -> String?
     /// The devices this process is recording from, or nil when it is not recording.
     func ownInputDeviceIDs() -> [AudioObjectID]?
 
@@ -147,7 +150,12 @@ package final class CoreAudioHardware: AudioHardware {
     package var recordingProcessesSupported: Bool { AudioDevices.recordingProcessesSupported }
 
     package func recordingProcesses(fromAny devices: Set<AudioObjectID>) -> [AudioDevices.RecordingProcess]? {
-        AudioDevices.recordingProcesses(fromAny: devices)
+        AudioDevices.recordingProcesses(fromAny: devices, loggingAny: devices)
+    }
+
+    package func recordingProcesses(fromAny devices: Set<AudioObjectID>,
+                                    loggingAny logged: Set<AudioObjectID>) -> [AudioDevices.RecordingProcess]? {
+        AudioDevices.recordingProcesses(fromAny: devices, loggingAny: logged)
     }
 
     package func ownInputDeviceIDs() -> [AudioObjectID]? {

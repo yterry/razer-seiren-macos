@@ -274,8 +274,9 @@ nonisolated(unsafe) let routeIOProc: AudioDeviceIOProc = {
 ///
 /// `state` is the *actual* state; the engine reconciles it against `mode`, the
 /// host's microphone access, and what hardware/other-apps are present, driven by
-/// a `kAudioHardwarePropertyDevices` hotplug listener plus (in `.auto`) a
-/// low-rate poll of recording processes. Hosts call `recheckMicrophoneAccess()`
+/// a `kAudioHardwarePropertyDevices` hotplug listener plus (in `.auto`, or
+/// while the host sets `watchesRecorders`) a low-rate poll of recording
+/// processes. Hosts call `recheckMicrophoneAccess()`
 /// when the authorization may have changed outside the app.
 /// A start that ends in `.failed` also schedules one reconcile for the moment
 /// its backoff expires (`startRetryDelay`), so it recovers with no hardware event.
@@ -494,9 +495,39 @@ public final class MonitorEngine {
     public private(set) var routeStalls = 0
 
     /// Bundle IDs of the apps the last reconcile found recording from a trigger
-    /// device, which is what Auto decides on, or nil when it did not check: the
-    /// mode did not depend on it, or macOS cannot tell. For bug reports only.
+    /// device, which is what Auto decides on, or nil when macOS cannot tell
+    /// (before macOS 14). For bug reports only.
     public private(set) var recordingBundleIDs: [String]?
+
+    /// A process of another app that records a Seiren, Seiren FX or both.
+    package struct Recorder: Equatable, Sendable {
+        package var pid: pid_t
+        package var bundleID: String?
+        package var executablePath: String?
+        package var recordsSeiren: Bool
+        package var recordsFX: Bool
+
+        package init(pid: pid_t, bundleID: String?, executablePath: String?, recordsSeiren: Bool, recordsFX: Bool) {
+            self.pid = pid
+            self.bundleID = bundleID
+            self.executablePath = executablePath
+            self.recordsSeiren = recordsSeiren
+            self.recordsFX = recordsFX
+        }
+    }
+
+    /// What the last reconcile found, in every mode, ordered by process ID.
+    /// Empty before macOS 14, which cannot tell.
+    package private(set) var recorders: [Recorder] = [] {
+        didSet { if recorders != oldValue { notify() } }
+    }
+
+    /// True while the host shows `recorders`. They are then checked at the
+    /// Auto poll's pace in every mode. Otherwise only a mode that needs the
+    /// poll runs it, and `recorders` is as old as the last reconcile.
+    public var watchesRecorders = false {
+        didSet { updateAutoTimer() }
+    }
 
     public func setEQEnabled(_ on: Bool) {
         guard on != eqEngine.isEnabled else { return }
@@ -598,6 +629,8 @@ public final class MonitorEngine {
     private var undestroyedAggregateID: AudioObjectID?
     private var liveSampleRate: Double = 0        // rate of the device the proc runs on (diagnostics)
     private var autoTimer: (any EngineTimer)?
+    /// Whether the last reconcile found that the route depends on the poll.
+    private var routeNeedsPoll = false
     private(set) var startFailure: StartFailure?
     private var retryTimer: (any EngineTimer)?
     private var retryGeneration = 0
@@ -714,7 +747,7 @@ public final class MonitorEngine {
     /// process-lifetime object); exists for tests and dynamic hosts.
     public func shutdown() {
         isShutdown = true
-        stopAutoTimer()
+        updateAutoTimer()
         teardownProc(reason: "shutdown")
         restorePlayThrough()
         destroyUndestroyedAggregate()
@@ -836,12 +869,22 @@ public final class MonitorEngine {
                          microphoneAccess: access)
 
         let dependsOnRecorders = mode == .auto || (mode != .off && source?.isSeiren == false)
-        if dependsOnRecorders || waitingForUnreadyInput { startAutoTimer() } else { stopAutoTimer() }
+        routeNeedsPoll = dependsOnRecorders || waitingForUnreadyInput
+        updateAutoTimer()
         var triggers: Set<AudioObjectID> = []
         if let source, source.isSeiren { triggers.insert(source.device.id) }
         if let fx { triggers.insert(fx) }
         if includeStreamMixInTriggers, let streamMix { triggers.insert(streamMix) }
-        let recordingProcesses = dependsOnRecorders ? hardware.recordingProcesses(fromAny: triggers) : nil
+        let seirens = Set(inputs.filter { $0.isSeiren(match: deviceNameMatch) }.map(\.id))
+        let allRecorders = otherInputsSupported
+            ? hardware.recordingProcesses(fromAny: triggers.union(seirens), loggingAny: dependsOnRecorders ? triggers : [])
+            : nil
+        recorders = (allRecorders ?? []).map {
+            Recorder(pid: $0.pid, bundleID: $0.bundleID, executablePath: hardware.executablePath($0.pid),
+                     recordsSeiren: !seirens.isDisjoint(with: $0.inputDeviceIDs),
+                     recordsFX: fx.map($0.inputDeviceIDs.contains) ?? false)
+        }.filter { $0.recordsSeiren || $0.recordsFX }.sorted { $0.pid < $1.pid }
+        let recordingProcesses = allRecorders?.filter { !triggers.isDisjoint(with: $0.inputDeviceIDs) }
         let recording: Set<AudioObjectID>
         if dependsOnRecorders {
             // Before macOS 14 there is no per-process API; only Seirens retain
@@ -1593,16 +1636,16 @@ public final class MonitorEngine {
 
     // MARK: - Auto-mode poll timer
 
-    private func startAutoTimer() {
+    private func updateAutoTimer() {
+        guard !isShutdown, routeNeedsPoll || (watchesRecorders && otherInputsSupported) else {
+            autoTimer?.cancel()
+            autoTimer = nil
+            return
+        }
         guard autoTimer == nil else { return }
         autoTimer = clock.schedule(after: autoPollInterval, repeats: true) { [weak self] in
             self?.pollAuto()
         }
-    }
-
-    private func stopAutoTimer() {
-        autoTimer?.cancel()
-        autoTimer = nil
     }
 
     // MARK: - Device discovery
