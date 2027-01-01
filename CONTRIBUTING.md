@@ -75,15 +75,17 @@ To add a model:
 The `devices/` JSON files and the `DeviceRegistry` are about the **HID** side:
 the vendor control channel (lighting today, EQ/DSP commands if ever captured)
 and per-model capabilities - **not** monitoring or the audio DSP, which need
-none of it. Two fields matter:
+none of it. Three fields matter:
 
 - `pid` - the USB product ID; how the HID code recognises the model.
 - `chromaLighting` - `true` only for models with a Chroma zone driven by the
-  verified "Device25" protocol (the V3 Pro). **Absent means `false`**, and a
+  verified "Device25" protocol (the V3 Pro and the V3 Chroma). **Absent means `false`**, and a
   model without it is never opened or written to by the lighting code. Don't
   flip it on for a model just because it has an LED: the V3 Mini's HID channel
   has the same report shape on a different usage page (`0xFF07`) and has never
   been exercised - see [`docs/PROTOCOL.md`](docs/PROTOCOL.md) §1.1.
+- `waveReactsToSound` - `true` when the model's Wave effect follows sound (the
+  V3 Chroma), so the menu calls it Sound Reactive. Absent means `false`.
 
 The `commands` object (`monitorOn`, `monitorOff` and `handshake`) holds captured HID command bytes, in the format [`docs/PROTOCOL.md`](docs/PROTOCOL.md) §3 describes.
 The app never sends them: monitoring is software, and no code creates the `SeirenController` that would send them.

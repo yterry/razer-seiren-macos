@@ -288,6 +288,21 @@ final class LightingControllerTests: XCTestCase {
 
     // MARK: Controller on a fake manager
 
+    func testTheV3ChromaGetsTheSameReportsAsTheV3Pro() async {
+        for pid in [0x058E, 0x056F] {
+            let device = FakeLightingDevice(productID: pid)
+            let (controller, _, recorder) = controller(attaching: device)
+            XCTAssertEqual(controller.attachedModel.map { Int($0.pid) }, pid)
+            await applyAndSettle(LightingState(effect: .wave, brightnessPercent: 80), to: controller, recorder)
+            XCTAssertNil(controller.lastError)
+            let sends = device.sends
+            guard sends.count == 2 else { return XCTFail("expected 2 sends, got \(sends.count)") }
+            XCTAssertEqual(sends.map(\.framing), [.prefixed, .prefixed])
+            XCTAssertEqual(sends[0].body, expectedBody(sends[0]) { RazerCommand.setEffect(.wave, txn: $0) })
+            XCTAssertEqual(sends[1].body, expectedBody(sends[1]) { RazerCommand.setBrightness(percent: 80, txn: $0) })
+        }
+    }
+
     func testAttachingChromaDeviceAppliesTheDesiredState() async {
         let hid = FakeLightingManager()
         let controller = LightingController(models: DeviceRegistry.builtins, hid: hid)

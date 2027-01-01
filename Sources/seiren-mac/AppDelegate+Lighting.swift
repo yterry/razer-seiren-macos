@@ -29,12 +29,14 @@ extension AppDelegate {
     func lightingMenuItem() -> NSMenuItem {
         let item = NSMenuItem(title: Strings.lightingTitle, action: nil, keyEquivalent: "")
         item.submenu = Self.lightingMenu(lastError: lighting.lastError, deviceConnected: lighting.deviceConnected,
-                                         current: settings.lightingState, target: self)
+                                         current: settings.lightingState,
+                                         waveReactsToSound: lighting.attachedModel?.waveReactsToSound ?? false,
+                                         target: self)
         return item
     }
 
     static func lightingMenu(lastError: LightingError?, deviceConnected: Bool, current: LightingState?,
-                             target: AnyObject?) -> NSMenu {
+                             waveReactsToSound: Bool = false, target: AnyObject?) -> NSMenu {
         let submenu = NSMenu()
         submenu.autoenablesItems = false
 
@@ -64,7 +66,7 @@ extension AppDelegate {
 
         submenu.addItem(effectItem(Strings.lightingSpectrum, .spectrum))
         submenu.addItem(effectItem(Strings.lightingBreathing, .breathing))
-        submenu.addItem(effectItem(Strings.lightingWave, .wave))
+        submenu.addItem(effectItem(waveReactsToSound ? Strings.lightingSoundReactive : Strings.lightingWave, .wave))
 
         // Static ▸ color palette.
         let staticItem = NSMenuItem(title: Strings.lightingStatic, action: nil, keyEquivalent: "")

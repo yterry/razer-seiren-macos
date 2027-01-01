@@ -409,6 +409,9 @@ enum Strings {
     static var lightingWave: String {
         NSLocalizedString("lighting.effect.wave", bundle: .main, value: "Wave", comment: "Lighting effect")
     }
+    static var lightingSoundReactive: String {
+        NSLocalizedString("lighting.effect.soundReactive", bundle: .main, value: "Sound Reactive", comment: "Lighting effect that follows the microphone's sound")
+    }
     static var lightingStatic: String {
         NSLocalizedString("lighting.effect.static", bundle: .main, value: "Static", comment: "Lighting effect with one color")
     }

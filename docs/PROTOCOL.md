@@ -99,6 +99,24 @@ its only light is a red/green mute LED, and the Device25 Chroma dictionary in §
 was recovered from the V3 Pro's firmware only. Exercising this channel needs a
 Mini on a Mac plus captured Synapse traffic, per §3 - not guesswork.
 
+### 1.2 Razer Seiren V3 Chroma (confirmed on macOS, lighting only)
+
+`VID 0x1532`, `PID 0x056F`, firmware v1.1.
+HID interface 3 arrives as one merged `IOHIDDevice` whose usage pairs include `0xFF53`.
+Its report descriptor declares Feature report `0x07` with **63** data bytes, one fewer than the V3 Pro's.
+The mic still accepts the V3 Pro's report (§5.1) unchanged, and also a 63-byte body with the checksum one byte earlier.
+
+Checked on one mic on 2027-01-01, by eye and by reading replies:
+
+- Spectrum, Breathing, Static, Off and brightness work with the V3 Pro's commands, in device mode 0, from `seiren-probe` and from the app's Lighting menu.
+- Breathing keeps the color it is sent, and changes color on each breath when it is sent none.
+- **Effect 4 (Wave on the V3 Pro) reacts to sound.** The app sends the same command and names it Sound Reactive (`waveReactsToSound` in the device file).
+- LED regions 0 and 5 both light the whole mic, and both report the same brightness. The app uses region 0, as on the V3 Pro.
+- Reading the reply after a Static command leaves the light on.
+  [OpenRGB's merge request 3492](https://gitlab.com/CalcProgrammer1/OpenRGB/-/merge_requests/3492) reports that a read-back clears the effect; that did not happen here.
+
+Not checked: custom frames and the LED layout, and the audio features.
+
 ## 2. Razer audio command grammar
 
 > **⚠️ Correction (Synapse-4 log mining, 2026-08-05): the V3 Pro does not use the

@@ -20,6 +20,19 @@ final class SeirenKitTests: XCTestCase {
         XCTAssertEqual(model?.chromaLighting, true)
     }
 
+    func testV3ChromaRegisteredWithSoundReactiveWave() {
+        // The V3 Chroma takes the V3 Pro's lighting commands, but its effect 4
+        // reacts to sound. The V3 Pro's does not.
+        let model = DeviceRegistry.builtins.first { $0.pid == 0x056F }
+        XCTAssertNotNil(model)
+        XCTAssertEqual(model?.name, "Razer Seiren V3 Chroma")
+        XCTAssertEqual(model?.hidUsagePage, 0xFF53)
+        XCTAssertEqual(model?.chromaLighting, true)
+        XCTAssertEqual(model?.waveReactsToSound, true)
+        XCTAssertEqual(model?.monitorSupported, false)
+        XCTAssertEqual(DeviceRegistry.builtins.first { $0.pid == 0x058E }?.waveReactsToSound, false)
+    }
+
     func testV3MiniRegisteredWithoutChromaLighting() {
         // The V3 Mini: input-only audio, a red/green mute LED, and a Razer
         // control report on a different vendor page (0xFF07) that nothing in
@@ -52,6 +65,7 @@ final class SeirenKitTests: XCTestCase {
         """
         let model = try JSONDecoder().decode(DeviceModel.self, from: Data(legacy.utf8))
         XCTAssertFalse(model.chromaLighting)
+        XCTAssertFalse(model.waveReactsToSound)
         XCTAssertEqual(model.commands, CommandTable())
 
         let explicit = """
@@ -61,9 +75,11 @@ final class SeirenKitTests: XCTestCase {
     }
 
     func testChromaLightingRoundTripsThroughJSON() throws {
-        let original = DeviceRegistry.builtins.first { $0.pid == 0x056A }!
-        let data = try JSONEncoder().encode(original)
-        XCTAssertEqual(try JSONDecoder().decode(DeviceModel.self, from: data), original)
+        for pid: UInt16 in [0x056A, 0x056F] {
+            let original = try XCTUnwrap(DeviceRegistry.builtins.first { $0.pid == pid })
+            let data = try JSONEncoder().encode(original)
+            XCTAssertEqual(try JSONDecoder().decode(DeviceModel.self, from: data), original)
+        }
     }
 
     func testBuiltinsAreTheRepoDeviceFiles() throws {

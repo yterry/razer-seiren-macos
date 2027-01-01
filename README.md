@@ -45,6 +45,7 @@ are — this is the fix.
 | Model | Status | Hear yourself | EQ + noise suppression | Lighting |
 |---|---|---|---|---|
 | **Seiren V3 Pro** | verified on hardware | ✅ headphone jack | ✅ via Seiren FX | ✅ 12-LED Chroma ring |
+| **Seiren V3 Chroma** | lighting verified on hardware, audio not tested yet | headphone output, not tested yet | via Seiren FX, not tested yet | ✅ Chroma lighting |
 | **Seiren V3 Mini** | verified with a stand-in device | - no headphone jack | ✅ via Seiren FX | - mute LED only |
 | **Seiren V2 X** | reported by an owner, not tested by the maintainer | ✅ headphone jack | ✅ via Seiren FX | - no lighting |
 | Other Seirens | untested | if it has a jack | ✅ via Seiren FX | - |
@@ -300,9 +301,9 @@ The mixer runs only while an app is recording Seiren Stream Mix, so macOS's audi
 
 ### Lighting
 
-The V3 Pro's ring of 12 RGB LEDs is fully controllable from the app - no Synapse, no Windows.
+The V3 Pro's ring of 12 RGB LEDs and the V3 Chroma's lights are controllable from the app - no Synapse, no Windows.
 (The V3 Mini has no Chroma zone - only a red/green mute LED - so the Lighting menu is hidden while a Mini is the attached mic, and the app never writes to its HID channel.)
-Open **🎙 → Lighting ▸** and pick **Spectrum** (the device default), **Breathing**, **Wave**, a **Static** color (nine-color palette), or **Off**, and set **Brightness** with the slider.
+Open **🎙 → Lighting ▸** and pick **Spectrum** (the device default), **Breathing**, **Wave** (**Sound Reactive** on a V3 Chroma, where the same effect follows your voice), a **Static** color (nine-color palette), or **Off**, and set **Brightness** with the slider.
 Your choice is remembered and re-applied whenever the mic reconnects, because the hardware forgets its lighting state on unplug.
 
 - The first lighting change prompts for **Input Monitoring** permission - that is how macOS gates the mic's HID control channel (grant it later under **System Settings → Privacy & Security → Input Monitoring** if you miss the prompt).
@@ -434,7 +435,7 @@ Click the microphone icon in the menu bar and look near the bottom of the menu.
 
 ### Lighting does nothing
 
-- Only the V3 Pro has a Chroma ring; the Lighting menu is hidden for a V3 Mini or a V2 X.
+- Only the V3 Pro and the V3 Chroma have lighting the app can control; the Lighting menu is hidden for a V3 Mini or a V2 X.
 - If **Lighting ▸** says "Lighting needs Input Monitoring access", choose **Open Input Monitoring Settings…** and turn on Seiren in **System Settings → Privacy & Security → Input Monitoring**.
 - "Applies when the Seiren is connected" means the app does not see the mic's lighting yet; check the USB cable and plug the mic back in.
   A Seiren without its own row under Supported microphones (the Other Seirens line) has no lighting support, and the menu shows this line for it as well.
