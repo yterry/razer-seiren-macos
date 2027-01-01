@@ -23,6 +23,24 @@ extension DeviceRegistry {
             """#
         ),
         (
+            name: #"seiren-v3-chroma.json"#,
+            text: #"""
+            {
+              "name": "Razer Seiren V3 Chroma",
+              "pid": 1391,
+              "hidUsagePage": 65363,
+              "chromaLighting": true,
+              "waveReactsToSound": true,
+              "notes": "pid 0x056F, usagePage 0xFF53 (Razer audio). Send channel: HID interface 3, report 0x07, Feature, 63 data bytes - one fewer than the V3 Pro declares, but the mic accepts the V3 Pro's 64-byte body unchanged. Lighting uses the same commands as the V3 Pro (LED region 0, no driver mode needed), but effect 4, Wave on the V3 Pro, reacts to sound here. See docs/PROTOCOL.md §1.2.",
+              "commands": {
+                "monitorOn": null,
+                "monitorOff": null,
+                "handshake": null
+              }
+            }
+            """#
+        ),
+        (
             name: #"seiren-v3-mini.json"#,
             text: #"""
             {

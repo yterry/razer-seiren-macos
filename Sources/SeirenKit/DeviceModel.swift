@@ -51,28 +51,34 @@ public struct DeviceModel: Codable, Equatable, Sendable {
     /// (0xFF53 on the V3 Pro, 0xFF07 on the V3 Mini).
     public var hidUsagePage: UInt16
     /// True when the model has a Chroma RGB zone driven by the Razer "Device25"
-    /// lighting protocol (docs/PROTOCOL.md §5) - the V3 Pro's 12-LED ring.
+    /// lighting protocol (docs/PROTOCOL.md §5) - the V3 Pro and the V3 Chroma.
     /// Models without one (the V3 Mini has only a red/green mute LED) are
     /// never opened or written to by the lighting code, so a command class we
     /// verified on one firmware can't be aimed at another we haven't.
     /// Absent in JSON = false: lighting is opted into per model, never assumed.
     public var chromaLighting: Bool
+    /// True when the firmware's Wave effect reacts to sound instead of moving
+    /// by itself (the V3 Chroma), so the Lighting menu names it for what it
+    /// does. The command sent is the same. Absent in JSON = false.
+    public var waveReactsToSound: Bool
     public var commands: CommandTable
     public var notes: String?
 
     public init(name: String, pid: UInt16, hidUsagePage: UInt16,
                 chromaLighting: Bool = false,
+                waveReactsToSound: Bool = false,
                 commands: CommandTable = CommandTable(), notes: String? = nil) {
         self.name = name
         self.pid = pid
         self.hidUsagePage = hidUsagePage
         self.chromaLighting = chromaLighting
+        self.waveReactsToSound = waveReactsToSound
         self.commands = commands
         self.notes = notes
     }
 
     private enum CodingKeys: String, CodingKey {
-        case name, pid, hidUsagePage, chromaLighting, commands, notes
+        case name, pid, hidUsagePage, chromaLighting, waveReactsToSound, commands, notes
     }
 
     /// Hand-written so optional capability keys can be omitted from a
@@ -83,6 +89,7 @@ public struct DeviceModel: Codable, Equatable, Sendable {
         pid = try c.decode(UInt16.self, forKey: .pid)
         hidUsagePage = try c.decode(UInt16.self, forKey: .hidUsagePage)
         chromaLighting = try c.decodeIfPresent(Bool.self, forKey: .chromaLighting) ?? false
+        waveReactsToSound = try c.decodeIfPresent(Bool.self, forKey: .waveReactsToSound) ?? false
         commands = try c.decodeIfPresent(CommandTable.self, forKey: .commands) ?? CommandTable()
         notes = try c.decodeIfPresent(String.self, forKey: .notes)
     }

@@ -148,6 +148,18 @@ final class MenuStatesTests: XCTestCase {
         }
     }
 
+    func testTheWaveItemIsNamedForWhatItDoesOnTheAttachedMic() throws {
+        for (reacts, title, other) in [(false, "Wave", "Sound Reactive"), (true, "Sound Reactive", "Wave")] {
+            let menu = AppDelegate.lightingMenu(lastError: nil, deviceConnected: true,
+                                                current: LightingState(effect: .wave),
+                                                waveReactsToSound: reacts, target: nil)
+            let item = try XCTUnwrap(menu.items.first { $0.title == title }, title)
+            XCTAssertEqual(item.representedObject as? Int, Int(ChromaEffect.wave.rawValue), title)
+            XCTAssertEqual(item.state, .on, title)
+            XCTAssertFalse(menu.items.contains { $0.title == other }, title)
+        }
+    }
+
     func testUnpluggedLightingWithAStaleTransientErrorShowsOnlyTheConnectLine() {
         assertUnpluggedLightingShowsOnlyTheConnectLine(lastError: .noReply)
     }

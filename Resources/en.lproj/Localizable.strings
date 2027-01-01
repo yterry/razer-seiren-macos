@@ -361,6 +361,9 @@
 /* Lighting effect */
 "lighting.effect.wave" = "Wave";
 
+/* Lighting effect that follows the microphone's sound */
+"lighting.effect.soundReactive" = "Sound Reactive";
+
 /* Lighting effect with one color */
 "lighting.effect.static" = "Static";
 
